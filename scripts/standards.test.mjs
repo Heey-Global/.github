@@ -97,7 +97,7 @@ const compliant = () => ({
     environments: [{ name: 'production', protection_rules: [{ type: 'required_reviewers' }] }],
   },
   '/repos/Heey-Global/.github/releases': [
-    release('v1.0.0'),
+    release('v1.0.0', { published_at: '2026-12-01T00:00:00Z' }),
     release('v1.1.0', { published_at: '2027-01-01T00:00:00Z' }),
   ],
   '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'abc' },
@@ -165,12 +165,26 @@ test('unreadable data is unknown and never passes', async () => {
   assert.equal((await check({ '/graphql': { data: null, errors: [{}] } })).status['squash-merge'], 'unknown');
 });
 
-test('a new package version is no drift during the update window', async () => {
-  const { status } = await check({
-    '/repos/Heey-Global/.github/releases': [release('v1.1.0', { published_at: '2027-01-28T00:00:00Z' })],
-    '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' },
-  });
-  assert.equal(status['package-version'], 'ok');
+test('the update window covers one missed package version, not older ones', async () => {
+  const status = async (shas) =>
+    (
+      await check({
+        '/repos/Heey-Global/.github/releases': [
+          release('v1.2.0', { published_at: '2027-01-28T00:00:00Z' }),
+          release('v1.1.0', { published_at: '2027-01-10T00:00:00Z' }),
+          release('v1.0.0', { published_at: '2027-01-01T00:00:00Z' }),
+        ],
+        ...Object.fromEntries(
+          ['v1.2.0', 'v1.1.0', 'v1.0.0'].map((tag, i) => [
+            `/repos/Heey-Global/.github/commits/${tag}`,
+            { sha: shas[i] },
+          ]),
+        ),
+      })
+    ).status['package-version'];
+  assert.equal(await status(['abc', 'x', 'x']), 'ok');
+  assert.equal(await status(['x', 'abc', 'x']), 'ok');
+  assert.equal(await status(['x', 'x', 'abc']), 'drift');
 });
 
 test('exceptions need a known check and a reason', async () => {

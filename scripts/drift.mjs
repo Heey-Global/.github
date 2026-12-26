@@ -105,14 +105,21 @@ export function createChecks(context) {
     },
     'package-version': async () => {
       const source = '/repos/Heey-Global/.github';
-      const newest = newestReleases(await get('/releases?per_page=100', source), { stable: true });
-      const release = newest.get('root');
-      if (!release) throw new Unknown('the standards package has no release');
-      const { sha } = await get(`/commits/${release.tag_name}`, source);
-      // Renovate waits three days and then needs a merge.
-      const recent = context.now - Date.parse(release.published_at) < 7 * 24 * 60 * 60 * 1000;
-      if (recent) return;
-      if (sha !== context.workflowSha) throw new Drift(`not on ${release.tag_name}`);
+      const releases = (await get('/releases?per_page=100', source)).filter(
+        ({ tag_name: tag, draft, prerelease }) =>
+          !draft && !prerelease && parseTag(tag)?.component === 'root',
+      );
+      if (releases.length === 0) throw new Unknown('the standards package has no release');
+      // Renovate waits three days and then needs a merge, so a project may stay
+      // on the newest release that is older than a week.
+      const isRecent = ({ published_at: date }) => context.now - Date.parse(date) < 7 * 86_400_000;
+      const settled = newestReleases(releases.filter((release) => !isRecent(release))).get('root');
+      const accepted = [...releases.filter(isRecent), ...(settled ? [settled] : [])];
+      for (const { tag_name: tag } of accepted) {
+        const { sha } = await get(`/commits/${tag}`, source);
+        if (sha === context.workflowSha) return;
+      }
+      throw new Drift(`not on ${newestReleases(releases).get('root').tag_name}`);
     },
     labels: async () => {
       const existing = [];
