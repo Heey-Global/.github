@@ -1,0 +1,80 @@
+name: Label Sync
+
+# Reusable workflow: brings the shared labels from labels.yml into the calling
+# repository, using only that repository's own GITHUB_TOKEN. Caller:
+#
+#   name: Label Sync
+#   on:
+#     schedule:
+#       - cron: '17 5 * * *'
+#     workflow_dispatch:
+#       inputs:
+#         dry-run:
+#           description: Report differences without changing labels
+#           type: boolean
+#           default: true
+#   permissions: {}
+#   jobs:
+#     labels:
+#       permissions:
+#         contents: read
+#         issues: write
+#       uses: Heey-Global/.github/.github/workflows/label-sync.yml@<commit sha>
+#       with:
+#         dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+#
+# To restore a color, take the previous value from the run summary:
+#   gh label edit <name> --repo <owner/repo> --color <previous>
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Report differences without changing labels
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    name: label-sync
+    if: ${{ !github.event.repository.fork }}
+    # Same visibility routing as gitleaks.yml: public repositories cannot use
+    # the self-hosted runners.
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 10
+    concurrency:
+      group: label-sync-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # Code comes from the commit the caller pinned. Only the label list is
+      # read from main, so a color change needs no update in each project.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: sync
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: main
+          path: definitions
+          sparse-checkout: labels.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Sync labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          set -euo pipefail
+          args=(definitions/labels.yml)
+          if [ "$DRY_RUN" != "true" ]; then args+=(--apply); fi
+          node sync/scripts/sync-labels.mjs "${args[@]}"

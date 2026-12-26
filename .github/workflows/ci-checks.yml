@@ -11,8 +11,8 @@ name: CI Checks
 # Heey-Global/dev-server .github/workflows/ci.yml). This repo's checks
 # (digest-age, gitleaks, lockfile-lint) live in SEPARATE workflow
 # files, and a `needs:` cannot span workflow files — so here `ci-checks`
-# is a standalone always-green job that satisfies the generic required
-# context.
+# is a standalone job that satisfies the generic required context. Its only
+# checks of its own are the labels.yml validation and the label sync tests.
 #
 # IMPORTANT — this job does NOT re-assert the sibling checks. The real
 # gating for this repo must come from `digest-age`, `gitleaks` and
@@ -40,11 +40,20 @@ jobs:
   ci-checks:
     name: ci-checks
     # GitHub-hosted on purpose: the sibling checks gate via a self-hosted
-    # visibility ternary because they do real work, but this umbrella is a
-    # trivial always-green echo — running it on a self-hosted runner would
-    # burn fleet capacity for nothing. ubuntu-latest keeps it off the
+    # visibility ternary because they do real work, but this umbrella only
+    # runs a few seconds of label checks — ubuntu-latest keeps it off the
     # self-hosted pool.
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Validate labels.yml
+        run: node scripts/check-labels.mjs
+      - name: Test label sync
+        run: node --test scripts/labels.test.mjs
       - name: Umbrella context
         run: echo "ci-checks umbrella — individual required checks (digest-age, gitleaks, lockfile-lint) gate this repo."

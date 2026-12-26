@@ -1,0 +1,18 @@
+# Shared pull request labels for Heey-Global repositories.
+#
+# Repositories that call .github/workflows/label-sync.yml get missing labels
+# created and colors corrected. The sync never changes descriptions,
+# assignments or other labels, and it never renames or deletes.
+#
+# Keep this exact shape: scripts/labels.mjs accepts only `- name:` followed by
+# a quoted `color:`. An unquoted color such as 000000 would be a YAML number.
+- name: staging
+  color: "2AB0FF"
+- name: production
+  color: "FF35DA"
+- name: dependencies
+  color: "2EE6A6"
+- name: security
+  color: "B60205"
+- name: breaking-change
+  color: "F59E0B"
