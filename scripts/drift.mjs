@@ -53,8 +53,16 @@ export function releasePleaseProblems(configs) {
   });
 }
 
-const matchesAll = (include, patterns) =>
-  include.includes('~ALL') || patterns.every((pattern) => include.includes(`refs/tags/${pattern}`));
+/** Whether a ruleset's ref conditions (fnmatch patterns) cover a tag. */
+export function coversTag({ include = [], exclude = [] }, tag) {
+  const matches = (pattern) => {
+    if (pattern === '~ALL') return true;
+    const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    const regex = source.replaceAll('**', '\0').replaceAll('*', '[^/]*').replaceAll('\0', '.*');
+    return new RegExp(`^${regex.replaceAll('?', '[^/]')}$`).test(`refs/tags/${tag}`);
+  };
+  return include.some(matches) && !exclude.some(matches);
+}
 
 const MERGE_SETTINGS = `query ($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
@@ -109,6 +117,9 @@ export function createChecks(context) {
         const presets = (config.extends ?? []).map((preset) => preset.toLowerCase());
         if (presets.includes('local>heey-global/.github')) return;
         throw new Drift(`${path} does not extend local>Heey-Global/.github`);
+      }
+      for (const path of ['renovate.json5', '.github/renovate.json5']) {
+        if (await getOptional(`/contents/${path}`)) throw new Unknown(`${path} is not plain JSON`);
       }
       throw new Drift('no Renovate configuration found');
     },
@@ -201,23 +212,24 @@ export function createChecks(context) {
       if (problems.length > 0) throw new Drift(problems.join('; '));
     },
     'tag-protection': async () => {
-      const rulesets = await get('/rulesets?includes_parents=true&per_page=100');
-      const names = [...newestReleases(await releases()).keys()];
-      const patterns = names.some((name) => name !== 'root') ? ['v*', '*-v*'] : ['v*'];
-      for (const { id, target, enforcement } of rulesets) {
-        if (target !== 'tag' || enforcement !== 'active') continue;
-        const { rules, conditions } = await get(`/rulesets/${id}?includes_parents=true`);
-        const types = rules.map(({ type }) => type);
-        const { include = [], exclude = [] } = conditions?.ref_name ?? {};
-        if (
-          ['deletion', 'update'].every((type) => types.includes(type)) &&
-          exclude.length === 0 &&
-          matchesAll(include, patterns)
-        ) {
-          return;
-        }
-      }
-      throw new Drift('release tags can be moved or deleted');
+      const newest = [...newestReleases(await releases()).values()];
+      if (newest.length === 0) throw new Skip('no releases');
+      const active = (await get('/rulesets?includes_parents=true&per_page=100')).filter(
+        ({ target, enforcement }) => target === 'tag' && enforcement === 'active',
+      );
+      const rulesets = await Promise.all(
+        active.map(({ id }) => get(`/rulesets/${id}?includes_parents=true`)),
+      );
+      // Rulesets add up, so each rule may come from a different one.
+      const isProtected = (tag) =>
+        ['deletion', 'update'].every((rule) =>
+          rulesets.some(
+            ({ rules, conditions }) =>
+              rules.some(({ type }) => type === rule) && coversTag(conditions?.ref_name ?? {}, tag),
+          ),
+        );
+      const open = newest.map(({ tag_name: tag }) => tag).filter((tag) => !isProtected(tag));
+      if (open.length > 0) throw new Drift(`can be moved or deleted: ${open.join(', ')}`);
     },
     'digest-age': async () => {
       const required = (await branchRules())

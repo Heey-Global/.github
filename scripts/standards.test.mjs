@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
+import { coversTag, createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
 import { createRequest } from './github.mjs';
 import { parseLabels } from './labels.mjs';
 import { nextVersion } from './next-version.mjs';
@@ -211,6 +211,33 @@ test('finds a component whose newest release is beyond the first page', async ()
   assert.equal(status['release-titles'], 'drift');
 });
 
+test('tag protection may be broader or split across rulesets', async () => {
+  const ruleset = (type, include, exclude = []) => ({
+    rules: [{ type }],
+    conditions: { ref_name: { include, exclude } },
+  });
+  const status = async (update) =>
+    (
+      await check({
+        '/repos/org/a/rulesets': [1, 2].map((id) => ({ id, target: 'tag', enforcement: 'active' })),
+        '/repos/org/a/rulesets/1': ruleset('deletion', ['~ALL']),
+        '/repos/org/a/rulesets/2': update,
+      })
+    ).status['tag-protection'];
+  assert.equal(await status(ruleset('update', ['refs/tags/*'])), 'ok');
+  assert.equal(await status(ruleset('update', ['refs/tags/api-v*'])), 'drift');
+  assert.equal(await status(ruleset('update', ['~ALL'], ['refs/tags/web-*'])), 'drift');
+  assert.ok(!coversTag({ include: ['refs/tags/v1.2*'] }, 'v1x2'));
+});
+
+test('a JSON5 Renovate configuration is unknown, not missing', async () => {
+  const { status } = await check({
+    '/repos/org/a/contents/renovate.json': 404,
+    '/repos/org/a/contents/renovate.json5': file({}),
+  });
+  assert.equal(status['renovate-preset'], 'unknown');
+});
+
 test('several components need a declared latest component', async () => {
   assert.equal((await check({}, { latestComponent: '' })).status.latest, 'drift');
   assert.equal((await check({}, { latestComponent: 'none' })).status.latest, 'not applicable');
@@ -242,7 +269,8 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
 });
 
 test('the documented caller grants every permission the package requests', () => {
-  const [header, jobs] = read('.github/workflows/standards.yml').split('\non:\n');
+  const [header, body] = read('.github/workflows/standards.yml').split('\non:\n');
+  const jobs = body + read('.github/workflows/label-sync.yml').split('\non:\n')[1];
   const grants = (text) => [...text.matchAll(/^#? +([a-z-]+): (read|write)$/gm)];
   const granted = new Map(grants(header).map(([, scope, level]) => [scope, level]));
   // GitHub rejects the whole run when a called job requests more than granted.
