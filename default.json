@@ -3,13 +3,14 @@
   "description": [
     "Heey-Global org-wide Renovate preset. Repos inherit it with `\"extends\": [\"local>Heey-Global/.github\"]` so the shared policy (3-day stability window, vulnerability fast-track, h-teske assignment) lives in ONE place instead of being copy-pasted (and drifting) across every repo. Canonical preset filename is `default.json`: `local>Heey-Global/.github` resolves the repo's `default.json`. (Renovate's older fallback to a `renovate.json` preset is deprecated and emits a repository-problem warning on every extending repo, which is why the baseline lives here.) The .github repo manages its OWN dependencies via a thin `renovate.json` that extends this same preset.",
     "Digest cooldown coupling: the 3-day `minimumReleaseAge` below only protects updates that carry a datasource release timestamp (versions/tags). Digest updates (@sha256 image digests / pinned action SHAs) carry NO timestamp, so without an exemption Renovate parks them on `renovate/stability-days` forever. The `packageRules` below exempt digest/pinDigest from `minimumReleaseAge` so they leave that limbo. This is SAFE because the cooldown is re-imposed org-wide by the `digest-age` required workflow (Heey-Global/.github/.github/workflows/digest-age-check.yml, distributed via an org branch ruleset rule 'Require workflows to pass before merging'), which re-derives the same 3-day soak from each digest's authoritative upstream creation date — the date Renovate refuses to trust by design. The two are coupled: if that org ruleset were ever removed, this exemption would let un-soaked digests merge, so the gate must stay active wherever this preset is extended.",
-    "Labels: every update PR gets `dependencies`, security updates also get `security` (names and colors: labels.yml). Repositories add their own labels with `addLabels`; `labels` would replace inherited values."
+    "Labels: every update PR gets `dependencies`, security updates also get `security` (names and colors: labels.yml). Repositories add their own labels with `addLabels`; `labels` would replace inherited values. `semanticCommits` is fixed because the shared title check rejects Renovate's plain titles."
   ],
   "extends": [
     "config:recommended"
   ],
   "assignees": ["h-teske"],
   "addLabels": ["dependencies"],
+  "semanticCommits": "enabled",
   "minimumReleaseAge": "3 days",
   "vulnerabilityAlerts": {
     "addLabels": ["security"],

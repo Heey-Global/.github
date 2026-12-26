@@ -56,7 +56,13 @@ export function releasePleaseProblems(configs) {
 const matchesAll = (include, patterns) =>
   include.includes('~ALL') || patterns.every((pattern) => include.includes(`refs/tags/${pattern}`));
 
-/** `context` provides request, repository, labels, workflowSha, latestComponent. */
+const MERGE_SETTINGS = `query ($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed squashMergeCommitTitle
+  }
+}`;
+
+/** `context` provides request, repository, labels, workflowSha, latestComponent, now. */
 export function createChecks(context) {
   const { request, repository } = context;
   const cache = new Map();
@@ -103,6 +109,9 @@ export function createChecks(context) {
       const release = newest.get('root');
       if (!release) throw new Unknown('the standards package has no release');
       const { sha } = await get(`/commits/${release.tag_name}`, source);
+      // Renovate waits three days and then needs a merge.
+      const recent = context.now - Date.parse(release.published_at) < 7 * 24 * 60 * 60 * 1000;
+      if (recent) return;
       if (sha !== context.workflowSha) throw new Drift(`not on ${release.tag_name}`);
     },
     labels: async () => {
@@ -166,14 +175,17 @@ export function createChecks(context) {
       }
     },
     'squash-merge': async () => {
-      const repo = await get('');
-      if (repo.allow_squash_merge === undefined) throw new Unknown('not visible to this token');
+      // REST shows these settings only to tokens with write access.
+      const [owner, name] = repository.split('/');
+      const { data } = await request('POST', '/graphql', { query: MERGE_SETTINGS, variables: { owner, name } });
+      const repo = data?.repository;
+      if (typeof repo?.squashMergeAllowed !== 'boolean') throw new Unknown('not visible to this token');
       const problems = [];
-      if (!repo.allow_squash_merge || repo.allow_merge_commit || repo.allow_rebase_merge) {
+      if (!repo.squashMergeAllowed || repo.mergeCommitAllowed || repo.rebaseMergeAllowed) {
         problems.push('allow squash merging only');
       }
       // Otherwise a single-commit pull request bypasses the checked title.
-      if (repo.squash_merge_commit_title !== 'PR_TITLE') {
+      if (repo.squashMergeCommitTitle !== 'PR_TITLE') {
         problems.push('use the pull request title for squash commits');
       }
       if (problems.length > 0) throw new Drift(problems.join('; '));

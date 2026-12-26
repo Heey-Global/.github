@@ -12,6 +12,7 @@ const checks = createChecks({
   labels: parseLabels(readFileSync(process.argv[2], 'utf8')),
   workflowSha: env.WORKFLOW_SHA,
   latestComponent: env.LATEST_COMPONENT,
+  now: Date.now(),
 });
 const results = await runChecks(checks, env.EXCEPTIONS);
 for (const { check, status, detail } of results) console.log(`${check}: ${status} ${detail}`);

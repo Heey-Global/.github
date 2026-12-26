@@ -37,26 +37,45 @@ test('labels once and only gives a notice with a read-only token', async () => {
         return new Response('[]', { status });
       },
     });
-  const pull = { number: 5, title: 'feat!: x', body: '', labels: [] };
+  const pull = {
+    number: 5,
+    title: 'feat!: x',
+    body: '',
+    labels: [],
+    user: { login: 'someone' },
+    head: { repo: { full_name: 'org/a' } },
+  };
   await labelBreaking(respond(200), 'org/a', pull);
   assert.deepEqual(calls, [['/repos/org/a/issues/5/labels', { labels: ['breaking-change'] }]]);
   await labelBreaking(respond(200), 'org/a', { ...pull, labels: [{ name: 'breaking-change' }] });
   assert.equal(calls.length, 1);
-  assert.match(await labelBreaking(respond(403), 'org/a', pull), /^::notice::/);
+  const fork = { ...pull, head: { repo: { full_name: 'other/a' } } };
+  const dependabot = { ...pull, user: { login: 'dependabot[bot]' } };
+  assert.match(await labelBreaking(respond(403), 'org/a', fork), /^::notice::/);
+  assert.match(await labelBreaking(respond(403), 'org/a', dependabot), /^::notice::/);
+  // A rate limit is also a 403 and must not look like success.
+  await assert.rejects(labelBreaking(respond(403), 'org/a', pull), /HTTP 403/);
   await assert.rejects(labelBreaking(respond(500), 'org/a', pull), /HTTP 500/);
 });
 
 const file = (value) => ({ content: Buffer.from(JSON.stringify(value)).toString('base64') });
 const release = (tag, extra) => ({ tag_name: tag, name: tag, draft: false, prerelease: false, immutable: true, ...extra });
+const mergeSettings = (changes) => ({
+  data: {
+    repository: {
+      squashMergeAllowed: true,
+      mergeCommitAllowed: false,
+      rebaseMergeAllowed: false,
+      squashMergeCommitTitle: 'PR_TITLE',
+      ...changes,
+    },
+  },
+});
+const NOW = Date.parse('2027-01-31T00:00:00Z');
 /** API responses of a repository that meets every check. */
 const compliant = () => ({
-  '/repos/org/a': {
-    default_branch: 'main',
-    allow_squash_merge: true,
-    allow_merge_commit: false,
-    allow_rebase_merge: false,
-    squash_merge_commit_title: 'PR_TITLE',
-  },
+  '/repos/org/a': { default_branch: 'main' },
+  '/graphql': mergeSettings({}),
   '/repos/org/a/contents/': [{ name: 'release-please-config.json' }],
   '/repos/org/a/contents/renovate.json': file({ extends: ['local>Heey-Global/.github'] }),
   '/repos/org/a/contents/release-please-config.json': file({
@@ -77,7 +96,10 @@ const compliant = () => ({
   '/repos/org/a/environments': {
     environments: [{ name: 'production', protection_rules: [{ type: 'required_reviewers' }] }],
   },
-  '/repos/Heey-Global/.github/releases': [release('v1.0.0'), release('v1.1.0')],
+  '/repos/Heey-Global/.github/releases': [
+    release('v1.0.0'),
+    release('v1.1.0', { published_at: '2027-01-01T00:00:00Z' }),
+  ],
   '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'abc' },
 });
 
@@ -85,15 +107,17 @@ const compliant = () => ({
 async function check(changes = {}, { exceptions, latestComponent = 'api' } = {}) {
   const responses = { ...compliant(), ...changes };
   const request = createRequest('token', {
-    fetchImpl: async (url, { method }) => {
-      assert.equal(method, 'GET', 'the report must stay read-only');
-      const response = responses[new URL(url).pathname] ?? 404;
+    fetchImpl: async (url, { method, body }) => {
+      const { pathname } = new URL(url);
+      if (pathname === '/graphql') assert.match(JSON.parse(body).query, /^query /);
+      else assert.equal(method, 'GET', 'the report must stay read-only');
+      const response = responses[pathname] ?? 404;
       return typeof response === 'number'
         ? new Response('{}', { status: response })
         : new Response(JSON.stringify(response));
     },
   });
-  const checks = createChecks({ request, repository: 'org/a', labels, workflowSha: 'abc', latestComponent });
+  const checks = createChecks({ request, repository: 'org/a', labels, workflowSha: 'abc', latestComponent, now: NOW });
   const results = await runChecks(checks, exceptions);
   return { results, status: Object.fromEntries(results.map((r) => [r.check, r.status])) };
 }
@@ -105,7 +129,6 @@ test('a compliant repository passes every check', async () => {
 });
 
 test('each deviation is reported by its own check only', async () => {
-  const repo = compliant()['/repos/org/a'];
   const cases = {
     'renovate-preset': { '/repos/org/a/contents/renovate.json': file({ extends: ['config:recommended'] }) },
     'package-version': { '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' } },
@@ -118,7 +141,7 @@ test('each deviation is reported by its own check only', async () => {
       '/repos/org/a/releases': [release('web-v1.0.0', { immutable: false }), release('api-v1.10.0')],
     },
     latest: { '/repos/org/a/releases/latest': release('web-v1.0.0') },
-    'squash-merge': { '/repos/org/a': { ...repo, squash_merge_commit_title: 'COMMIT_OR_PR_TITLE' } },
+    'squash-merge': { '/graphql': mergeSettings({ squashMergeCommitTitle: 'COMMIT_OR_PR_TITLE' }) },
     'tag-protection': { '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'evaluate' }] },
     'digest-age': { '/repos/org/a/rules/branches/main': [] },
     'production-approval': { '/repos/org/a/environments': { environments: [] } },
@@ -139,8 +162,15 @@ test('unreadable data is unknown and never passes', async () => {
   const denied = Object.fromEntries(Object.keys(compliant()).map((path) => [path, 403]));
   const { results } = await check(denied);
   assert.ok(results.every(({ status }) => status === 'unknown'), JSON.stringify(results));
-  const { default_branch } = compliant()['/repos/org/a'];
-  assert.equal((await check({ '/repos/org/a': { default_branch } })).status['squash-merge'], 'unknown');
+  assert.equal((await check({ '/graphql': { data: null, errors: [{}] } })).status['squash-merge'], 'unknown');
+});
+
+test('a new package version is no drift during the update window', async () => {
+  const { status } = await check({
+    '/repos/Heey-Global/.github/releases': [release('v1.1.0', { published_at: '2027-01-28T00:00:00Z' })],
+    '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' },
+  });
+  assert.equal(status['package-version'], 'ok');
 });
 
 test('exceptions need a known check and a reason', async () => {
@@ -177,6 +207,7 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   const preset = JSON.parse(read('default.json'));
   assert.deepEqual(preset.addLabels, ['dependencies']);
   assert.deepEqual(preset.vulnerabilityAlerts.addLabels, ['security']);
+  assert.equal(preset.semanticCommits, 'enabled');
   const names = labels.map(({ name }) => name);
   for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change']) {
     assert.ok(names.includes(name), name);

@@ -27,8 +27,11 @@ export async function labelBreaking(request, repository, pullRequest) {
     });
     return 'Added breaking-change.';
   } catch (error) {
-    // Forks and Dependabot get a read-only token.
-    if (error.status !== 403) throw error;
+    // Forks and Dependabot get a read-only token. Any other 403 is a failure.
+    const readOnly =
+      pullRequest.head.repo?.full_name !== repository ||
+      pullRequest.user.login === 'dependabot[bot]';
+    if (error.status !== 403 || !readOnly) throw error;
     return '::notice::This pull request is a breaking change. Add the label breaking-change by hand; the token is read-only.';
   }
 }
