@@ -1,0 +1,73 @@
+name: Label Sync
+
+# Syncs labels.yml to the repositories selected in the label sync GitHub App.
+#
+# Setup (organization admin):
+#   - GitHub App with repository permissions Issues: write and Metadata: read,
+#     installed on selected repositories only.
+#   - Environment `label-sync` in this repository, deployment branch `main`,
+#     with the secret LABEL_SYNC_PRIVATE_KEY.
+#   - Repository variable LABEL_SYNC_CLIENT_ID. The job is skipped without it.
+#   - Repository variable LABEL_SYNC_ENABLED = true, only after a verified
+#     pilot. Until then push and schedule runs are dry runs. Set it to any
+#     other value to pause automatic writes.
+#
+# To restore a color, take the previous value from the run summary:
+#   gh label edit <name> --repo <owner/repo> --color <previous>
+
+on:
+  push:
+    branches: [main]
+    paths: [labels.yml]
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Write changes (otherwise dry run)
+        type: boolean
+        default: false
+
+concurrency:
+  group: label-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: label-sync
+    if: github.ref == 'refs/heads/main' && vars.LABEL_SYNC_CLIENT_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: label-sync
+    env:
+      APPLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.apply) || (github.event_name != 'workflow_dispatch' && vars.LABEL_SYNC_ENABLED == 'true') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Create installation token
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.LABEL_SYNC_CLIENT_ID }}
+          private-key: ${{ secrets.LABEL_SYNC_PRIVATE_KEY }}
+          # An owner without `repositories` covers the App's selection.
+          owner: ${{ github.repository_owner }}
+          permission-metadata: read
+          permission-issues: ${{ env.APPLY == 'true' && 'write' || 'read' }}
+      - name: Sync labels
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          if [ "$APPLY" = "true" ]; then
+            node scripts/sync-labels.mjs --apply
+          else
+            node scripts/sync-labels.mjs
+          fi
