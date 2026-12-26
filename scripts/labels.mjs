@@ -1,5 +1,5 @@
 // Parse labels.yml, plan label changes and apply them through a small client.
-// No dependencies on purpose: the sync job holds an organization-wide token.
+// No dependencies on purpose: the sync runs with write access in every caller.
 
 export const REQUIRED_LABELS = [
   'staging',
