@@ -1,27 +1,8 @@
 name: Label Sync
 
 # Reusable workflow: brings the shared labels from labels.yml into the calling
-# repository, using only that repository's own GITHUB_TOKEN. Caller:
-#
-#   name: Label Sync
-#   on:
-#     schedule:
-#       - cron: '17 5 * * *'
-#     workflow_dispatch:
-#       inputs:
-#         dry-run:
-#           description: Report differences without changing labels
-#           type: boolean
-#           default: true
-#   permissions: {}
-#   jobs:
-#     labels:
-#       permissions:
-#         contents: read
-#         issues: write
-#       uses: Heey-Global/.github/.github/workflows/label-sync.yml@<commit sha>
-#       with:
-#         dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+# repository, using only that repository's own GITHUB_TOKEN. Projects call it
+# through standards.yml.
 #
 # To restore a color, take the previous value from the run summary:
 #   gh label edit <name> --repo <owner/repo> --color <previous>
