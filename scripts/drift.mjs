@@ -1,5 +1,6 @@
 // Read-only drift checks against the shared release standard.
 // A check returns nothing when it passes, or throws Drift, Unknown or Skip.
+import { matchesGlob } from 'node:path/posix';
 import { planChanges } from './labels.mjs';
 
 class Drift extends Error {}
@@ -55,12 +56,7 @@ export function releasePleaseProblems(configs) {
 
 /** Whether a ruleset's ref conditions (fnmatch patterns) cover a tag. */
 export function coversTag({ include = [], exclude = [] }, tag) {
-  const matches = (pattern) => {
-    if (pattern === '~ALL') return true;
-    const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-    const regex = source.replaceAll('**', '\0').replaceAll('*', '[^/]*').replaceAll('\0', '.*');
-    return new RegExp(`^${regex.replaceAll('?', '[^/]')}$`).test(`refs/tags/${tag}`);
-  };
+  const matches = (pattern) => pattern === '~ALL' || matchesGlob(`refs/tags/${tag}`, pattern);
   return include.some(matches) && !exclude.some(matches);
 }
 
@@ -118,9 +114,10 @@ export function createChecks(context) {
         if (presets.includes('local>heey-global/.github')) return;
         throw new Drift(`${path} does not extend local>Heey-Global/.github`);
       }
-      for (const path of ['renovate.json5', '.github/renovate.json5']) {
+      for (const path of ['renovate.json5', '.github/renovate.json5', '.renovaterc.json5']) {
         if (await getOptional(`/contents/${path}`)) throw new Unknown(`${path} is not plain JSON`);
       }
+      if ((await json('package.json'))?.renovate) throw new Unknown('configured in package.json');
       throw new Drift('no Renovate configuration found');
     },
     'package-version': async () => {
@@ -164,6 +161,15 @@ export function createChecks(context) {
       const configs = await Promise.all(files.map(({ name }) => json(name)));
       const problems = releasePleaseProblems(configs);
       if (problems.length > 0) throw new Drift(problems.join('; '));
+    },
+    'release-tags': async () => {
+      // Recent ones only: older tags are kept as they are.
+      const recent = (await releases())
+        .filter(({ draft, prerelease }) => !draft && !prerelease)
+        .slice(0, 20);
+      if (recent.length === 0) throw new Skip('no stable releases');
+      const wrong = recent.map(({ tag_name: tag }) => tag).filter((tag) => !parseTag(tag));
+      if (wrong.length > 0) throw new Drift(`not in the form v1.2.3 or api-v1.2.3: ${wrong.join(', ')}`);
     },
     'release-titles': async () => {
       const newest = [...newestReleases(await releases()).values()];

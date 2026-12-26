@@ -129,7 +129,7 @@ async function check(changes = {}, { exceptions, latestComponent = 'api' } = {})
 test('a compliant repository passes every check', async () => {
   const { results } = await check();
   assert.deepEqual(results.filter(({ status }) => status !== 'ok'), []);
-  assert.equal(results.length, 12);
+  assert.equal(results.length, 13);
 });
 
 test('each deviation is reported by its own check only', async () => {
@@ -138,6 +138,9 @@ test('each deviation is reported by its own check only', async () => {
     'package-version': { '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' } },
     labels: { '/repos/org/a/labels': labels.slice(1) },
     'bot-labels': { '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [] }] },
+    'release-tags': {
+      '/repos/org/a/releases': [release('1.2.3'), release('web-v1.0.0'), release('api-v1.10.0')],
+    },
     'release-titles': {
       '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.10.0', { name: 'api: v1.10.0' })],
     },
@@ -227,7 +230,9 @@ test('tag protection may be broader or split across rulesets', async () => {
   assert.equal(await status(ruleset('update', ['refs/tags/*'])), 'ok');
   assert.equal(await status(ruleset('update', ['refs/tags/api-v*'])), 'drift');
   assert.equal(await status(ruleset('update', ['~ALL'], ['refs/tags/web-*'])), 'drift');
+  assert.equal(await status(ruleset('update', ['refs/tags/**/*'])), 'ok');
   assert.ok(!coversTag({ include: ['refs/tags/v1.2*'] }, 'v1x2'));
+  assert.ok(!coversTag({ include: ['~ALL'], exclude: ['refs/tags/**/*'] }, 'v1.2.3'));
 });
 
 test('a JSON5 Renovate configuration is unknown, not missing', async () => {
