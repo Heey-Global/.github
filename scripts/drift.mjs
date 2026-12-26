@@ -86,7 +86,16 @@ export function createChecks(context) {
       throw new Unknown(`${path} is not plain JSON`);
     }
   };
-  const releases = () => get('/releases?per_page=100');
+  const getAll = async (path) => {
+    const items = [];
+    for (let page = 1; ; page += 1) {
+      const batch = await get(`${path}?per_page=100&page=${page}`);
+      items.push(...batch);
+      if (batch.length < 100) return items;
+    }
+  };
+  // All pages: a rarely released component is easily older than 100 releases.
+  const releases = () => getAll('/releases');
   const branchRules = async () => {
     const { default_branch: branch } = await get('');
     return get(`/rules/branches/${encodeURIComponent(branch)}?per_page=100`);
@@ -122,13 +131,7 @@ export function createChecks(context) {
       throw new Drift(`not on ${newestReleases(releases).get('root').tag_name}`);
     },
     labels: async () => {
-      const existing = [];
-      for (let page = 1; ; page += 1) {
-        const batch = await get(`/labels?per_page=100&page=${page}`);
-        existing.push(...batch);
-        if (batch.length < 100) break;
-      }
-      const { create, recolor, conflicts } = planChanges(context.labels, existing);
+      const { create, recolor, conflicts } = planChanges(context.labels, await getAll('/labels'));
       const names = [...create, ...recolor, ...conflicts].map(({ name }) => name);
       if (names.length > 0) throw new Drift(`differs: ${names.join(', ')}`);
     },

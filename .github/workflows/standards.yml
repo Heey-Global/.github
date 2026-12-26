@@ -75,6 +75,8 @@ jobs:
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
+      # Creates the label when the first sync has not run yet.
+      issues: write
       pull-requests: write
     runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
     timeout-minutes: 5

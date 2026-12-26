@@ -108,10 +108,14 @@ async function check(changes = {}, { exceptions, latestComponent = 'api' } = {})
   const responses = { ...compliant(), ...changes };
   const request = createRequest('token', {
     fetchImpl: async (url, { method, body }) => {
-      const { pathname } = new URL(url);
+      const { pathname, searchParams } = new URL(url);
       if (pathname === '/graphql') assert.match(JSON.parse(body).query, /^query /);
       else assert.equal(method, 'GET', 'the report must stay read-only');
       const response = responses[pathname] ?? 404;
+      if (Array.isArray(response) && searchParams.has('page')) {
+        const end = Number(searchParams.get('page')) * 100;
+        return new Response(JSON.stringify(response.slice(end - 100, end)));
+      }
       return typeof response === 'number'
         ? new Response('{}', { status: response })
         : new Response(JSON.stringify(response));
@@ -196,6 +200,15 @@ test('exceptions need a known check and a reason', async () => {
   const invalid = await check(changes, { exceptions: 'tag-protection:\ntypo: reason' });
   assert.equal(invalid.status['tag-protection'], 'drift');
   assert.equal(invalid.results.filter((r) => r.check === 'exceptions').length, 2);
+});
+
+test('finds a component whose newest release is beyond the first page', async () => {
+  const many = Array.from({ length: 120 }, (_, i) => release(`web-v1.${i}.0`));
+  const { status } = await check({
+    '/repos/org/a/releases': [...many, release('api-v1.10.0', { name: 'old title' })],
+  });
+  assert.equal(status.latest, 'ok');
+  assert.equal(status['release-titles'], 'drift');
 });
 
 test('several components need a declared latest component', async () => {
