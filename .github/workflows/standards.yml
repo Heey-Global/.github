@@ -1,0 +1,139 @@
+name: Shared Standards
+
+# The shared standards package. Each project has one workflow file that calls
+# it, for example .github/workflows/standards.yml:
+#
+#   name: Standards
+#   on:
+#     pull_request:
+#       types: [opened, reopened, synchronize, edited]
+#     schedule:
+#       - cron: '17 5 * * *'
+#     workflow_dispatch:
+#       inputs:
+#         dry-run:
+#           description: Report label differences without changing them
+#           type: boolean
+#           default: true
+#   permissions: {}
+#   jobs:
+#     standards:
+#       permissions:
+#         actions: read
+#         contents: read
+#         issues: write
+#         pull-requests: write
+#       uses: Heey-Global/.github/.github/workflows/standards.yml@<commit sha> # v1.0.0
+#       with:
+#         dry-run: ${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}
+#
+# Renovate proposes new versions through the version comment. All jobs run the
+# code of the pinned commit. Only labels.yml is read from main.
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Report label differences without changing them
+        type: boolean
+        default: false
+      latest-component:
+        description: >-
+          Component whose newest stable release is marked "Latest": `root` for
+          tags like v1.2.3, the prefix for api-v1.2.3, or `none`. Required
+          only with several components.
+        type: string
+        default: ''
+      exceptions:
+        description: 'Accepted deviations, one `check: reason` per line'
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  pr-title:
+    name: pr-title
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: node scripts/pr-standards.mjs title
+
+  breaking-change:
+    name: breaking-change
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: node scripts/pr-standards.mjs breaking-change
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  labels:
+    name: labels
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: read
+      issues: write
+    uses: ./.github/workflows/label-sync.yml
+    with:
+      dry-run: ${{ inputs.dry-run }}
+
+  drift:
+    name: drift
+    # After the sync, so that labels it just corrected do not count as drift.
+    needs: labels
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && !github.event.repository.fork }}
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: standards
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: main
+          path: definitions
+          sparse-checkout: labels.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: node standards/scripts/report-drift.mjs definitions/labels.yml
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+          LATEST_COMPONENT: ${{ inputs.latest-component }}
+          EXCEPTIONS: ${{ inputs.exceptions }}

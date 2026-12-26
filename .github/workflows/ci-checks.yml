@@ -12,7 +12,7 @@ name: CI Checks
 # (digest-age, gitleaks, lockfile-lint) live in SEPARATE workflow
 # files, and a `needs:` cannot span workflow files — so here `ci-checks`
 # is a standalone job that satisfies the generic required context. Its only
-# checks of its own are the labels.yml validation and the label sync tests.
+# checks of its own are the labels.yml validation and the standards tests.
 #
 # IMPORTANT — this job does NOT re-assert the sibling checks. The real
 # gating for this repo must come from `digest-age`, `gitleaks` and
@@ -53,7 +53,7 @@ jobs:
           node-version: '26'
       - name: Validate labels.yml
         run: node scripts/check-labels.mjs
-      - name: Test label sync
-        run: node --test scripts/labels.test.mjs
+      - name: Test shared standards
+        run: node --test 'scripts/*.test.mjs'
       - name: Umbrella context
         run: echo "ci-checks umbrella — individual required checks (digest-age, gitleaks, lockfile-lint) gate this repo."

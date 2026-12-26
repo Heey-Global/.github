@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
+import { createRequest } from './github.mjs';
+import { parseLabels } from './labels.mjs';
+import { nextVersion } from './next-version.mjs';
+import { isBreaking, isValidTitle, labelBreaking } from './pr-standards.mjs';
+
+const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+const labels = parseLabels(read('labels.yml'));
+
+test('accepts Conventional Commit titles only', () => {
+  for (const title of ['fix(server): reject tokens', 'feat!: drop API', 'chore(main): release api 1.2.3']) {
+    assert.ok(isValidTitle(title), title);
+  }
+  for (const title of ['Update things', 'fix:missing space', 'Fix: case', 'fix(a b): x', 'fix: ', 'fix: a\nb']) {
+    assert.ok(!isValidTitle(title), title);
+  }
+});
+
+test('detects breaking changes, but not in quoted upstream release notes', () => {
+  const pull = (title, body, login = 'someone') => ({ title, body, user: { login } });
+  assert.ok(isBreaking(pull('refactor(api)!: replace protocol', null)));
+  assert.ok(isBreaking(pull('fix: x', 'Text\r\n\r\nBREAKING CHANGE: new format\r\n')));
+  assert.ok(!isBreaking(pull('fix: wow!', 'No BREAKING CHANGE: here')));
+  assert.ok(!isBreaking(pull('fix(deps): x', 'BREAKING CHANGE: upstream', 'renovate[bot]')));
+  assert.ok(isBreaking(pull('fix(deps)!: x', '', 'renovate[bot]')));
+});
+
+test('labels once and only gives a notice with a read-only token', async () => {
+  const calls = [];
+  const respond = (status) =>
+    createRequest('token', {
+      fetchImpl: async (url, { body }) => {
+        calls.push([new URL(url).pathname, JSON.parse(body)]);
+        return new Response('[]', { status });
+      },
+    });
+  const pull = { number: 5, title: 'feat!: x', body: '', labels: [] };
+  await labelBreaking(respond(200), 'org/a', pull);
+  assert.deepEqual(calls, [['/repos/org/a/issues/5/labels', { labels: ['breaking-change'] }]]);
+  await labelBreaking(respond(200), 'org/a', { ...pull, labels: [{ name: 'breaking-change' }] });
+  assert.equal(calls.length, 1);
+  assert.match(await labelBreaking(respond(403), 'org/a', pull), /^::notice::/);
+  await assert.rejects(labelBreaking(respond(500), 'org/a', pull), /HTTP 500/);
+});
+
+const file = (value) => ({ content: Buffer.from(JSON.stringify(value)).toString('base64') });
+const release = (tag, extra) => ({ tag_name: tag, name: tag, draft: false, prerelease: false, immutable: true, ...extra });
+/** API responses of a repository that meets every check. */
+const compliant = () => ({
+  '/repos/org/a': {
+    default_branch: 'main',
+    allow_squash_merge: true,
+    allow_merge_commit: false,
+    allow_rebase_merge: false,
+    squash_merge_commit_title: 'PR_TITLE',
+  },
+  '/repos/org/a/contents/': [{ name: 'release-please-config.json' }],
+  '/repos/org/a/contents/renovate.json': file({ extends: ['local>Heey-Global/.github'] }),
+  '/repos/org/a/contents/release-please-config.json': file({
+    packages: { 'apps/api': { component: 'api' }, 'apps/web': { component: 'web' } },
+  }),
+  '/repos/org/a/labels': labels,
+  '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] }],
+  '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.9.0'), release('api-v1.10.0')],
+  '/repos/org/a/releases/latest': release('api-v1.10.0'),
+  '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'active' }],
+  '/repos/org/a/rulesets/1': {
+    rules: [{ type: 'deletion' }, { type: 'update' }],
+    conditions: { ref_name: { include: ['refs/tags/v*', 'refs/tags/*-v*'], exclude: [] } },
+  },
+  '/repos/org/a/rules/branches/main': [
+    { type: 'workflows', parameters: { workflows: [{ path: '.github/workflows/digest-age-check.yml' }] } },
+  ],
+  '/repos/org/a/environments': {
+    environments: [{ name: 'production', protection_rules: [{ type: 'required_reviewers' }] }],
+  },
+  '/repos/Heey-Global/.github/releases': [release('v1.0.0'), release('v1.1.0')],
+  '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'abc' },
+});
+
+/** Runs all checks; a number in `changes` is answered as that HTTP status. */
+async function check(changes = {}, { exceptions, latestComponent = 'api' } = {}) {
+  const responses = { ...compliant(), ...changes };
+  const request = createRequest('token', {
+    fetchImpl: async (url, { method }) => {
+      assert.equal(method, 'GET', 'the report must stay read-only');
+      const response = responses[new URL(url).pathname] ?? 404;
+      return typeof response === 'number'
+        ? new Response('{}', { status: response })
+        : new Response(JSON.stringify(response));
+    },
+  });
+  const checks = createChecks({ request, repository: 'org/a', labels, workflowSha: 'abc', latestComponent });
+  const results = await runChecks(checks, exceptions);
+  return { results, status: Object.fromEntries(results.map((r) => [r.check, r.status])) };
+}
+
+test('a compliant repository passes every check', async () => {
+  const { results } = await check();
+  assert.deepEqual(results.filter(({ status }) => status !== 'ok'), []);
+  assert.equal(results.length, 12);
+});
+
+test('each deviation is reported by its own check only', async () => {
+  const repo = compliant()['/repos/org/a'];
+  const cases = {
+    'renovate-preset': { '/repos/org/a/contents/renovate.json': file({ extends: ['config:recommended'] }) },
+    'package-version': { '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' } },
+    labels: { '/repos/org/a/labels': labels.slice(1) },
+    'bot-labels': { '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [] }] },
+    'release-titles': {
+      '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.10.0', { name: 'api: v1.10.0' })],
+    },
+    'immutable-releases': {
+      '/repos/org/a/releases': [release('web-v1.0.0', { immutable: false }), release('api-v1.10.0')],
+    },
+    latest: { '/repos/org/a/releases/latest': release('web-v1.0.0') },
+    'squash-merge': { '/repos/org/a': { ...repo, squash_merge_commit_title: 'COMMIT_OR_PR_TITLE' } },
+    'tag-protection': { '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'evaluate' }] },
+    'digest-age': { '/repos/org/a/rules/branches/main': [] },
+    'production-approval': { '/repos/org/a/environments': { environments: [] } },
+    'release-please': {
+      '/repos/org/a/contents/release-please-config.json': file({
+        packages: { '.': { component: 'server', 'include-component-in-tag': false }, web: { component: 'web' } },
+      }),
+    },
+  };
+  for (const [name, changes] of Object.entries(cases)) {
+    const { results } = await check(changes);
+    assert.deepEqual(results.filter(({ status }) => status !== 'ok').map((r) => [r.check, r.status]), [[name, 'drift']]);
+  }
+  assert.deepEqual(Object.keys(cases).sort(), Object.keys((await check()).status).sort());
+});
+
+test('unreadable data is unknown and never passes', async () => {
+  const denied = Object.fromEntries(Object.keys(compliant()).map((path) => [path, 403]));
+  const { results } = await check(denied);
+  assert.ok(results.every(({ status }) => status === 'unknown'), JSON.stringify(results));
+  const { default_branch } = compliant()['/repos/org/a'];
+  assert.equal((await check({ '/repos/org/a': { default_branch } })).status['squash-merge'], 'unknown');
+});
+
+test('exceptions need a known check and a reason', async () => {
+  const changes = { '/repos/org/a/rulesets': [] };
+  const accepted = await check(changes, { exceptions: 'tag-protection: planned\nlabels: old\n' });
+  assert.equal(accepted.status['tag-protection'], 'exception');
+  assert.match(formatReport(accepted.results), /Reason: planned/);
+  assert.match(accepted.results.find((r) => r.check === 'labels').detail, /no longer needed/);
+  const invalid = await check(changes, { exceptions: 'tag-protection:\ntypo: reason' });
+  assert.equal(invalid.status['tag-protection'], 'drift');
+  assert.equal(invalid.results.filter((r) => r.check === 'exceptions').length, 2);
+});
+
+test('several components need a declared latest component', async () => {
+  assert.equal((await check({}, { latestComponent: '' })).status.latest, 'drift');
+  assert.equal((await check({}, { latestComponent: 'none' })).status.latest, 'not applicable');
+});
+
+test('single packages use plain tags, also across several configs', () => {
+  const plain = { packages: { '.': { 'package-name': 'app', 'include-component-in-tag': false } } };
+  assert.deepEqual(releasePleaseProblems([plain]), []);
+  assert.equal(releasePleaseProblems([plain, { packages: { web: { component: 'web' } } }]).length, 1);
+  assert.equal(releasePleaseProblems([{ packages: { '.': {} } }]).length, 1);
+});
+
+test('increments versions numerically', () => {
+  assert.equal(nextVersion([''], 'patch'), 'v1.0.0');
+  assert.equal(nextVersion(['v1.9.0', 'v1.10.3', 'v1', 'v2.0.0-rc.1'], 'patch'), 'v1.10.4');
+  assert.equal(nextVersion(['v1.10.3'], 'minor'), 'v1.11.0');
+  assert.equal(nextVersion(['v1.10.3'], 'major'), 'v2.0.0');
+});
+
+test('the Renovate preset uses labels that exist in labels.yml', () => {
+  const preset = JSON.parse(read('default.json'));
+  assert.deepEqual(preset.addLabels, ['dependencies']);
+  assert.deepEqual(preset.vulnerabilityAlerts.addLabels, ['security']);
+  const names = labels.map(({ name }) => name);
+  for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change']) {
+    assert.ok(names.includes(name), name);
+  }
+});
+
+test('the documented caller grants every permission the package requests', () => {
+  const [header, jobs] = read('.github/workflows/standards.yml').split('\non:\n');
+  const grants = (text) => [...text.matchAll(/^#? +([a-z-]+): (read|write)$/gm)];
+  const granted = new Map(grants(header).map(([, scope, level]) => [scope, level]));
+  // GitHub rejects the whole run when a called job requests more than granted.
+  for (const [, scope, level] of grants(jobs)) {
+    assert.ok(granted.get(scope) === 'write' || granted.get(scope) === level, `${scope}: ${level}`);
+  }
+  assert.equal(granted.size, 4);
+});

@@ -2,23 +2,11 @@
 // Usage: GH_TOKEN=... node scripts/sync-labels.mjs <labels.yml> [--apply]
 // Read-only unless --apply is passed.
 import { appendFileSync, readFileSync } from 'node:fs';
+import { createRequest } from './github.mjs';
 import { parseLabels, syncRepository } from './labels.mjs';
 
-export function createClient(token, { fetchImpl = fetch, apiUrl = 'https://api.github.com' } = {}) {
-  async function request(method, path, body) {
-    const response = await fetchImpl(`${apiUrl}${path}`, {
-      method,
-      headers: {
-        accept: 'application/vnd.github+json',
-        authorization: `Bearer ${token}`,
-        'x-github-api-version': '2022-11-28',
-      },
-      body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) throw new Error(`${method} ${path} failed with HTTP ${response.status}`);
-    return response.json();
-  }
+export function createClient(token, options) {
+  const request = createRequest(token, options);
   return {
     async list(repo) {
       const labels = [];

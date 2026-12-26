@@ -1,0 +1,51 @@
+name: Release Package
+
+# Publishes a version of the shared standards package from main. Projects pin
+# the commit of a release, and Renovate proposes the next one to them.
+#
+# major: a caller must change its workflow file (inputs, permissions, events)
+# minor: new checks or behavior
+# patch: fixes
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version part to increase (the first release is v1.0.0)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+
+concurrency:
+  group: release-package
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - name: Verify the package
+        run: |
+          set -euo pipefail
+          node scripts/check-labels.mjs
+          node --test 'scripts/*.test.mjs'
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          tag="$(git tag --list 'v*' | node scripts/next-version.mjs "$BUMP")"
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$tag" --generate-notes

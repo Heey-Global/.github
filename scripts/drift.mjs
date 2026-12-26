@@ -1,0 +1,264 @@
+// Read-only drift checks against the shared release standard.
+// A check returns nothing when it passes, or throws Drift, Unknown or Skip.
+import { planChanges } from './labels.mjs';
+
+class Drift extends Error {}
+class Unknown extends Error {}
+class Skip extends Error {}
+
+const SEMVER_TAG = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+)\.(\d+)\.(\d+)$/;
+const RENOVATE_FILES = ['renovate.json', '.github/renovate.json', '.renovaterc.json', '.renovaterc'];
+
+/** `v1.2.3` belongs to component `root`, `api-v1.2.3` to `api`. */
+export function parseTag(tag) {
+  const match = SEMVER_TAG.exec(tag);
+  return match && { component: match[1] ?? 'root', version: match.slice(2).map(Number) };
+}
+const newer = (a, b) => a.map((part, i) => part - b[i]).find((d) => d !== 0) > 0;
+
+/** Newest release per component, optionally without prereleases. */
+export function newestReleases(releases, { stable = false } = {}) {
+  const newest = new Map();
+  for (const release of releases) {
+    const parsed = parseTag(release.tag_name);
+    if (!parsed || release.draft || (stable && release.prerelease)) continue;
+    const known = newest.get(parsed.component);
+    if (!known || newer(parsed.version, known.version)) {
+      newest.set(parsed.component, { ...release, version: parsed.version });
+    }
+  }
+  return newest;
+}
+
+/** Problems with the naming keys across all Release Please configs. */
+export function releasePleaseProblems(configs) {
+  const packages = configs.flatMap((config) =>
+    Object.entries(config.packages ?? {}).map(([path, own]) => ({ ...config, ...own, path })),
+  );
+  const monorepo = packages.length > 1;
+  return packages.flatMap((entry) => {
+    const name = entry.component ?? entry['package-name'];
+    const id = name ?? entry.path;
+    const prefixed = entry['include-component-in-tag'] !== false;
+    const problems = [];
+    if (prefixed !== monorepo) {
+      problems.push(`${id}: tag ${monorepo ? 'needs a' : 'must not have a'} component prefix`);
+    }
+    if (entry['include-v-in-tag'] === false) problems.push(`${id}: tag needs the v`);
+    if ((entry['tag-separator'] ?? '-') !== '-') problems.push(`${id}: tag separator must be -`);
+    if (monorepo && name && !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(name)) {
+      problems.push(`${id}: component must be lowercase with hyphens`);
+    }
+    return problems;
+  });
+}
+
+const matchesAll = (include, patterns) =>
+  include.includes('~ALL') || patterns.every((pattern) => include.includes(`refs/tags/${pattern}`));
+
+/** `context` provides request, repository, labels, workflowSha, latestComponent. */
+export function createChecks(context) {
+  const { request, repository } = context;
+  const cache = new Map();
+  // Checks share responses, and a denied request is unknown, never passed.
+  const get = (path, root = `/repos/${repository}`) => {
+    const url = `${root}${path}`;
+    if (!cache.has(url)) cache.set(url, request('GET', url));
+    return cache.get(url);
+  };
+  const getOptional = (path) =>
+    get(path).catch((error) => {
+      if (error.status === 404) return undefined;
+      throw error;
+    });
+  const json = async (path) => {
+    const file = await getOptional(`/contents/${path}`);
+    if (!file) return undefined;
+    try {
+      return JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
+    } catch {
+      throw new Unknown(`${path} is not plain JSON`);
+    }
+  };
+  const releases = () => get('/releases?per_page=100');
+  const branchRules = async () => {
+    const { default_branch: branch } = await get('');
+    return get(`/rules/branches/${encodeURIComponent(branch)}?per_page=100`);
+  };
+
+  return {
+    'renovate-preset': async () => {
+      for (const path of RENOVATE_FILES) {
+        const config = await json(path);
+        if (!config) continue;
+        const presets = (config.extends ?? []).map((preset) => preset.toLowerCase());
+        if (presets.includes('local>heey-global/.github')) return;
+        throw new Drift(`${path} does not extend local>Heey-Global/.github`);
+      }
+      throw new Drift('no Renovate configuration found');
+    },
+    'package-version': async () => {
+      const source = '/repos/Heey-Global/.github';
+      const newest = newestReleases(await get('/releases?per_page=100', source), { stable: true });
+      const release = newest.get('root');
+      if (!release) throw new Unknown('the standards package has no release');
+      const { sha } = await get(`/commits/${release.tag_name}`, source);
+      if (sha !== context.workflowSha) throw new Drift(`not on ${release.tag_name}`);
+    },
+    labels: async () => {
+      const existing = [];
+      for (let page = 1; ; page += 1) {
+        const batch = await get(`/labels?per_page=100&page=${page}`);
+        existing.push(...batch);
+        if (batch.length < 100) break;
+      }
+      const { create, recolor, conflicts } = planChanges(context.labels, existing);
+      const names = [...create, ...recolor, ...conflicts].map(({ name }) => name);
+      if (names.length > 0) throw new Drift(`differs: ${names.join(', ')}`);
+    },
+    'bot-labels': async () => {
+      const pulls = await get('/pulls?state=all&sort=created&direction=desc&per_page=100');
+      const pull = pulls.find(({ user }) =>
+        ['renovate[bot]', 'dependabot[bot]'].includes(user?.login),
+      );
+      if (!pull) throw new Skip('no recent update pull request');
+      if (!pull.labels.some(({ name }) => name === 'dependencies')) {
+        throw new Drift(`#${pull.number}, the newest update, lacks dependencies`);
+      }
+    },
+    'release-please': async () => {
+      const files = (await get('/contents/')).filter(({ name }) =>
+        /^release-please-config.*\.json$/.test(name),
+      );
+      if (files.length === 0) throw new Skip('Release Please is not used');
+      const configs = await Promise.all(files.map(({ name }) => json(name)));
+      const problems = releasePleaseProblems(configs);
+      if (problems.length > 0) throw new Drift(problems.join('; '));
+    },
+    'release-titles': async () => {
+      const newest = [...newestReleases(await releases()).values()];
+      if (newest.length === 0) throw new Skip('no releases');
+      const wrong = newest.filter(({ name, tag_name: tag }) => name !== tag);
+      if (wrong.length > 0) {
+        throw new Drift(wrong.map(({ name, tag_name: tag }) => `${tag} is titled "${name}"`).join('; '));
+      }
+    },
+    'immutable-releases': async () => {
+      const newest = [...newestReleases(await releases()).values()];
+      if (newest.length === 0) throw new Skip('no releases');
+      if (newest.some(({ immutable }) => immutable === undefined)) throw new Unknown('not reported');
+      const open = newest.filter(({ immutable }) => !immutable).map(({ tag_name: tag }) => tag);
+      if (open.length > 0) throw new Drift(`not immutable: ${open.join(', ')}`);
+    },
+    latest: async () => {
+      const stable = newestReleases(await releases(), { stable: true });
+      if (stable.size === 0) throw new Skip('no stable releases');
+      const component =
+        context.latestComponent || (stable.size === 1 ? [...stable.keys()][0] : undefined);
+      if (!component) throw new Drift('several components, but latest-component is not set');
+      // GitHub always marks one stable release, so `none` cannot be verified.
+      if (component === 'none') throw new Skip('no component is meant to be "Latest"');
+      const latest = await getOptional('/releases/latest');
+      const expected = stable.get(component)?.tag_name;
+      if (!expected) throw new Drift(`no stable release of ${component}`);
+      if (latest?.tag_name !== expected) {
+        throw new Drift(`"Latest" is ${latest?.tag_name ?? 'unset'}, expected ${expected}`);
+      }
+    },
+    'squash-merge': async () => {
+      const repo = await get('');
+      if (repo.allow_squash_merge === undefined) throw new Unknown('not visible to this token');
+      const problems = [];
+      if (!repo.allow_squash_merge || repo.allow_merge_commit || repo.allow_rebase_merge) {
+        problems.push('allow squash merging only');
+      }
+      // Otherwise a single-commit pull request bypasses the checked title.
+      if (repo.squash_merge_commit_title !== 'PR_TITLE') {
+        problems.push('use the pull request title for squash commits');
+      }
+      if (problems.length > 0) throw new Drift(problems.join('; '));
+    },
+    'tag-protection': async () => {
+      const rulesets = await get('/rulesets?includes_parents=true&per_page=100');
+      const names = [...newestReleases(await releases()).keys()];
+      const patterns = names.some((name) => name !== 'root') ? ['v*', '*-v*'] : ['v*'];
+      for (const { id, target, enforcement } of rulesets) {
+        if (target !== 'tag' || enforcement !== 'active') continue;
+        const { rules, conditions } = await get(`/rulesets/${id}?includes_parents=true`);
+        const types = rules.map(({ type }) => type);
+        const { include = [], exclude = [] } = conditions?.ref_name ?? {};
+        if (
+          ['deletion', 'update'].every((type) => types.includes(type)) &&
+          exclude.length === 0 &&
+          matchesAll(include, patterns)
+        ) {
+          return;
+        }
+      }
+      throw new Drift('release tags can be moved or deleted');
+    },
+    'digest-age': async () => {
+      const required = (await branchRules())
+        .flatMap(({ type, parameters }) => (type === 'workflows' ? parameters.workflows : []))
+        .some(({ path }) => path === '.github/workflows/digest-age-check.yml');
+      if (!required) throw new Drift('the digest-age workflow is not required');
+    },
+    'production-approval': async () => {
+      const { environments } = await get('/environments?per_page=100');
+      const production = environments.find(({ name }) => name === 'production');
+      if (production?.protection_rules?.some(({ type }) => type === 'required_reviewers')) return;
+      const reviews = (await branchRules()).some(
+        ({ type, parameters }) =>
+          type === 'pull_request' && parameters.required_approving_review_count > 0,
+      );
+      if (!reviews) throw new Drift('production needs no approval by a person');
+    },
+  };
+}
+
+/** Lines of `check: reason`. Invalid lines are reported instead of ignored. */
+export function parseExceptions(text, known) {
+  const exceptions = new Map();
+  const problems = [];
+  for (const line of text.split('\n').map((entry) => entry.trim()).filter(Boolean)) {
+    const [, check, reason] = /^([a-z-]+):\s*(\S.*)$/.exec(line) ?? [];
+    if (known.includes(check)) exceptions.set(check, reason);
+    else problems.push(line);
+  }
+  return { exceptions, problems };
+}
+
+export async function runChecks(checks, exceptionText = '') {
+  const { exceptions, problems } = parseExceptions(exceptionText, Object.keys(checks));
+  const results = await Promise.all(
+    Object.entries(checks).map(async ([check, execute]) => {
+      try {
+        await execute();
+        return { check, status: 'ok', detail: exceptions.has(check) ? 'exception no longer needed' : '' };
+      } catch (error) {
+        if (error instanceof Skip) return { check, status: 'not applicable', detail: error.message };
+        if (!(error instanceof Drift)) return { check, status: 'unknown', detail: error.message };
+        return exceptions.has(check)
+          ? { check, status: 'exception', detail: `${error.message}. Reason: ${exceptions.get(check)}` }
+          : { check, status: 'drift', detail: error.message };
+      }
+    }),
+  );
+  for (const line of problems) {
+    results.push({ check: 'exceptions', status: 'drift', detail: `invalid entry: ${line}` });
+  }
+  return results;
+}
+
+export function formatReport(results) {
+  const icons = { ok: '✅', drift: '⚠️', unknown: '❔', exception: '📝', 'not applicable': '➖' };
+  const cell = (text) => text.replaceAll('|', '\\|').replaceAll('<', '&lt;').replace(/\s+/g, ' ');
+  return [
+    '### Drift from the shared standard',
+    '',
+    '| Check | Result | Details |',
+    '| --- | --- | --- |',
+    ...results.map(({ check, status, detail }) => `| ${check} | ${icons[status]} ${status} | ${cell(detail)} |`),
+    '',
+  ].join('\n');
+}
