@@ -2,7 +2,6 @@
 // Usage: GH_TOKEN=... node scripts/sync-labels.mjs <labels.yml> [--apply]
 // Read-only unless --apply is passed.
 import { appendFileSync, readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { parseLabels, syncRepository } from './labels.mjs';
 
 export function createClient(token, { fetchImpl = fetch, apiUrl = 'https://api.github.com' } = {}) {
@@ -94,7 +93,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   main().catch((error) => {
     console.error(`::error::${error.message}`);
     process.exitCode = 1;
