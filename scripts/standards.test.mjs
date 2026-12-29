@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { coversTag, createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
 import { createRequest } from './github.mjs';
+import { parseReleases, setTitles } from './release-result.mjs';
 import { parseLabels } from './labels.mjs';
 import { nextVersion } from './next-version.mjs';
 import { isBreaking, isValidTitle, labelBreaking } from './pr-standards.mjs';
@@ -310,6 +311,46 @@ test('the Renovate preset never merges our own images automatically', () => {
   const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
   assert.match('ghcr.io/heey-global/in-case', pattern);
   assert.doesNotMatch('node', pattern);
+});
+
+test('release outputs keep their path and use the tag as the title', async () => {
+  const of = (tag) => ({ id: 7, tag_name: tag, version: '1.2.3', sha: 'abc', body: 'notes' });
+  const nested = Object.fromEntries(Object.entries(of('api-v1.2.3')).map(([key, value]) => [`apps/api--${key}`, value]));
+  const releases = parseReleases({ paths_released: '[".","apps/api"]', ...of('v1.2.3'), ...nested });
+  assert.deepEqual(releases.map(({ path, tag }) => [path, tag]), [['.', 'v1.2.3'], ['apps/api', 'api-v1.2.3']]);
+  assert.deepEqual(parseReleases({ releases_created: 'false' }), []);
+  // An incomplete result must fail instead of building an undefined version.
+  assert.throws(() => parseReleases({ paths_released: '["."]' }), /no id/);
+
+  const calls = [];
+  const request = async (method, path, body) => {
+    calls.push([method, body]);
+    return { name: 'api: v1.2.3' };
+  };
+  await setTitles(request, 'org/a', releases.slice(1));
+  // Only the name: other fields could publish a draft or move "Latest".
+  assert.deepEqual(calls, [['GET', undefined], ['PATCH', { name: 'api-v1.2.3' }]]);
+});
+
+test('the release workflow never loses or repeats a release', () => {
+  const [, steps] = read('.github/workflows/release-please.yml').split('    steps:\n');
+  const [app, release, pullRequest] = ['Get a token of the release app', 'Create releases for', 'Open or update the'].map(
+    (name) => steps.split('- name: ').find((step) => step.startsWith(name)),
+  );
+  assert.ok(steps.indexOf(app) < steps.indexOf(release) && steps.indexOf(release) < steps.indexOf(pullRequest));
+  // A release created by the app would start tag workflows a second time.
+  assert.match(release, /token: \$\{\{ github\.token \}\}/);
+  assert.match(release, /skip-github-pull-request: true/);
+  assert.match(pullRequest, /token: \$\{\{ steps\.app\.outputs\.token \}\}/);
+  assert.match(pullRequest, /skip-github-release: true/);
+  assert.match(pullRequest, /continue-on-error: .*released == 'true'/);
+});
+
+test('the documented release caller grants every permission', () => {
+  const [header, body] = read('.github/workflows/release-please.yml').split('\non:\n');
+  const grants = (text) => [...text.matchAll(/^#? +(contents|issues|pull-requests): write$/gm)].map(([, scope]) => scope);
+  assert.deepEqual(grants(header).sort(), grants(body).sort());
+  assert.equal(grants(body).length, 3);
 });
 
 test('the documented caller grants every permission the package requests', () => {

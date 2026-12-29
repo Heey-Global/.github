@@ -1,0 +1,131 @@
+name: Shared Release Please
+
+# Keeps the release pull request up to date and creates the release once a
+# person has merged it. Each project calls it from one workflow file, for
+# example .github/workflows/release.yml:
+#
+#   name: Release
+#   on:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+#   permissions: {}
+#   jobs:
+#     release:
+#       permissions:
+#         contents: write
+#         issues: write
+#         pull-requests: write
+#       uses: Heey-Global/.github/.github/workflows/release-please.yml@<commit sha> # v1.1.0
+#       secrets:
+#         RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+#     publish:
+#       needs: release
+#       if: needs.release.outputs.released == 'true'
+#       strategy:
+#         matrix:
+#           release: ${{ fromJSON(needs.release.outputs.releases) }}
+#       # Build matrix.release.tag here. Projects keep their own build.
+#
+# The organization provides the variable RELEASE_APP_CLIENT_ID and the secret
+# RELEASE_APP_PRIVATE_KEY. The app needs write access to contents, issues and
+# pull requests.
+
+on:
+  workflow_call:
+    inputs:
+      config-file:
+        description: Release Please configuration
+        type: string
+        default: release-please-config.json
+      manifest-file:
+        description: Release Please manifest
+        type: string
+        default: .release-please-manifest.json
+      create-releases:
+        description: Set to false when the project tags and publishes merged release pull requests itself
+        type: boolean
+        default: true
+    secrets:
+      RELEASE_APP_PRIVATE_KEY:
+        description: Private key of the release app
+        required: true
+    outputs:
+      released:
+        description: '`true` when this run created at least one release'
+        value: ${{ jobs.release-please.outputs.released }}
+      releases:
+        description: 'JSON list of the created releases: path, id, tag, version, sha'
+        value: ${{ jobs.release-please.outputs.releases }}
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: release-please
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && !github.event.repository.fork
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    # A later run covers every earlier push, so replaced pending runs lose nothing.
+    concurrency:
+      group: release-please-${{ inputs.config-file }}
+      cancel-in-progress: false
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 15
+    outputs:
+      released: ${{ steps.result.outputs.released || 'false' }}
+      releases: ${{ steps.result.outputs.releases || '[]' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+
+      # Before anything is released, so that a missing app stops the run early.
+      # Checks on a pull request opened by the workflow token would wait for a
+      # manual approval, again after every update.
+      - name: Get a token of the release app
+        id: app
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      # With the workflow token: a tag or release created by the app would also
+      # start `release` and tag workflows and publish the version twice.
+      - name: Create releases for merged release pull requests
+        id: release
+        if: inputs.create-releases
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ github.token }}
+          config-file: ${{ inputs.config-file }}
+          manifest-file: ${{ inputs.manifest-file }}
+          skip-github-pull-request: true
+      - name: Set release titles and outputs
+        id: result
+        if: inputs.create-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_OUTPUTS: ${{ toJSON(steps.release.outputs) }}
+        run: node scripts/release-result.mjs
+
+      # A release exists only once: failing here would skip the project's build
+      # for it, and a rerun would not report it again. The next push retries.
+      - name: Open or update the release pull request
+        continue-on-error: ${{ steps.result.outputs.released == 'true' }}
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          token: ${{ steps.app.outputs.token }}
+          config-file: ${{ inputs.config-file }}
+          manifest-file: ${{ inputs.manifest-file }}
+          skip-github-release: true
