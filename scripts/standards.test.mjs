@@ -305,7 +305,7 @@ test('the Renovate preset never merges our own images automatically', () => {
   assert.equal(packageRules[automerge].platformAutomerge, false);
   // Without a lockfile Renovate compares the range itself.
   const unstable = new RegExp(packageRules[automerge].matchCurrentVersion.slice(2, -1));
-  for (const version of ['0.8.1', 'v0.3.0', '^0.5.0', '>= 0.2.0']) assert.match(version, unstable);
+  for (const version of ['0.8.1', 'v0.3.0', '^0.5.0', '>= 0.2.0', 'v0', '0-alpine']) assert.match(version, unstable);
   for (const version of ['1.0.2', '^10.0.1', '26-slim']) assert.doesNotMatch(version, unstable);
   const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
   assert.match('ghcr.io/heey-global/in-case', pattern);
