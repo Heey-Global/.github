@@ -56,7 +56,7 @@
     {
       "description": "Merge small updates once every check is green. They wait in the open release pull request, which a person merges. `platformAutomerge` is off so that Renovate itself waits for all checks, not only for the required ones. Pre-1.0 versions may break in a minor release and stay manual, as do major updates.",
       "matchUpdateTypes": ["patch", "minor", "digest", "pinDigest"],
-      "matchCurrentVersion": "!/^v?0[.]/",
+      "matchCurrentVersion": "!/^[~^>= ]*v?0[.]/",
       "automerge": true,
       "platformAutomerge": false
     },

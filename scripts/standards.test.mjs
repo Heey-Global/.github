@@ -290,7 +290,7 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   assert.deepEqual(preset.vulnerabilityAlerts.addLabels, ['security']);
   assert.equal(preset.semanticCommits, 'enabled');
   const names = labels.map(({ name }) => name);
-  for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change']) {
+  for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change', 'production']) {
     assert.ok(names.includes(name), name);
   }
 });
@@ -303,6 +303,10 @@ test('the Renovate preset never merges our own images automatically', () => {
   assert.ok(automerge >= 0 && own > automerge);
   assert.ok(!packageRules[automerge].matchUpdateTypes.includes('major'));
   assert.equal(packageRules[automerge].platformAutomerge, false);
+  // Without a lockfile Renovate compares the range itself.
+  const unstable = new RegExp(packageRules[automerge].matchCurrentVersion.slice(2, -1));
+  for (const version of ['0.8.1', 'v0.3.0', '^0.5.0', '>= 0.2.0']) assert.match(version, unstable);
+  for (const version of ['1.0.2', '^10.0.1', '26-slim']) assert.doesNotMatch(version, unstable);
   const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
   assert.match('ghcr.io/heey-global/in-case', pattern);
   assert.doesNotMatch('node', pattern);
