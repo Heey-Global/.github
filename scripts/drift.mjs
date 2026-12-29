@@ -93,7 +93,7 @@ export function createChecks(context) {
   const getAll = async (path) => {
     const items = [];
     for (let page = 1; ; page += 1) {
-      const batch = await get(`${path}?per_page=100&page=${page}`);
+      const batch = await get(`${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`);
       items.push(...batch);
       if (batch.length < 100) return items;
     }
@@ -244,14 +244,18 @@ export function createChecks(context) {
       if (!required) throw new Drift('the digest-age workflow is not required');
     },
     'production-approval': async () => {
-      const { environments } = await get('/environments?per_page=100');
-      const production = environments.find(({ name }) => name === 'production');
-      if (production?.protection_rules?.some(({ type }) => type === 'required_reviewers')) return;
-      const reviews = (await branchRules()).some(
-        ({ type, parameters }) =>
-          type === 'pull_request' && parameters.required_approving_review_count > 0,
-      );
-      if (!reviews) throw new Drift('production needs no approval by a person');
+      // A person's merge is the approval, so a bot must not have merged any.
+      // One week also covers a few missed daily runs.
+      const since = new Date(context.now - 7 * 86_400_000).toISOString();
+      const issues = await getAll(`/issues?state=closed&labels=production&since=${since}`);
+      const merged = issues.filter(({ pull_request: pull }) => pull?.merged_at >= since);
+      if (merged.length === 0) throw new Skip('no pull request labeled production merged in the last week');
+      const pulls = await Promise.all(merged.map(({ number }) => get(`/pulls/${number}`)));
+      const byBot = pulls.filter(({ merged_by: merger }) => merger && merger.type !== 'User');
+      if (byBot.length > 0) {
+        throw new Drift(`not merged by a person: ${byBot.map(({ number }) => `#${number}`).join(', ')}`);
+      }
+      if (pulls.some(({ merged_by: merger }) => !merger)) throw new Unknown('merged by an unknown account');
     },
   };
 }

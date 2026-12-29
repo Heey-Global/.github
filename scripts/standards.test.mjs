@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { coversTag, createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
 import { createRequest } from './github.mjs';
+import { parseReleases, setTitles } from './release-result.mjs';
 import { parseLabels } from './labels.mjs';
 import { nextVersion } from './next-version.mjs';
 import { isBreaking, isValidTitle, labelBreaking } from './pr-standards.mjs';
@@ -83,6 +84,8 @@ const compliant = () => ({
   }),
   '/repos/org/a/labels': labels,
   '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] }],
+  '/repos/org/a/issues': [productionPull(8, new Date(NOW - 86_400_000).toISOString())],
+  '/repos/org/a/pulls/8': mergedBy(8, 'User'),
   '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.9.0'), release('api-v1.10.0')],
   '/repos/org/a/releases/latest': release('api-v1.10.0'),
   '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'active' }],
@@ -93,9 +96,6 @@ const compliant = () => ({
   '/repos/org/a/rules/branches/main': [
     { type: 'workflows', parameters: { workflows: [{ path: '.github/workflows/digest-age-check.yml' }] } },
   ],
-  '/repos/org/a/environments': {
-    environments: [{ name: 'production', protection_rules: [{ type: 'required_reviewers' }] }],
-  },
   '/repos/Heey-Global/.github/releases': [
     release('v1.0.0', { published_at: '2026-12-01T00:00:00Z' }),
     release('v1.1.0', { published_at: '2027-01-01T00:00:00Z' }),
@@ -103,12 +103,20 @@ const compliant = () => ({
   '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'abc' },
 });
 
+const productionPull = (number, mergedAt) => ({ number, pull_request: { merged_at: mergedAt } });
+const mergedBy = (number, type) => ({ number, merged_by: type && { type } });
+
 /** Runs all checks; a number in `changes` is answered as that HTTP status. */
 async function check(changes = {}, { exceptions, latestComponent = 'api' } = {}) {
   const responses = { ...compliant(), ...changes };
   const request = createRequest('token', {
     fetchImpl: async (url, { method, body }) => {
       const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/issues')) {
+        assert.deepEqual([searchParams.get('labels'), searchParams.get('state')], ['production', 'closed']);
+        assert.ok(Date.parse(searchParams.get('since')) < NOW);
+      }
+      assert.ok(!url.slice(url.indexOf('?') + 1).includes('?'), `malformed query: ${url}`);
       if (pathname === '/graphql') assert.match(JSON.parse(body).query, /^query /);
       else assert.equal(method, 'GET', 'the report must stay read-only');
       const response = responses[pathname] ?? 404;
@@ -151,7 +159,7 @@ test('each deviation is reported by its own check only', async () => {
     'squash-merge': { '/graphql': mergeSettings({ squashMergeCommitTitle: 'COMMIT_OR_PR_TITLE' }) },
     'tag-protection': { '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'evaluate' }] },
     'digest-age': { '/repos/org/a/rules/branches/main': [] },
-    'production-approval': { '/repos/org/a/environments': { environments: [] } },
+    'production-approval': { '/repos/org/a/pulls/8': mergedBy(8, 'Bot') },
     'release-please': {
       '/repos/org/a/contents/release-please-config.json': file({
         packages: { '.': { component: 'server', 'include-component-in-tag': false }, web: { component: 'web' } },
@@ -163,6 +171,21 @@ test('each deviation is reported by its own check only', async () => {
     assert.deepEqual(results.filter(({ status }) => status !== 'ok').map((r) => [r.check, r.status]), [[name, 'drift']]);
   }
   assert.deepEqual(Object.keys(cases).sort(), Object.keys((await check()).status).sort());
+});
+
+test('production approval covers every production merge of the last week', async () => {
+  const daysAgo = (days) => new Date(NOW - days * 86_400_000).toISOString();
+  const status = async (issues, seven = 'Bot') =>
+    (
+      await check({ '/repos/org/a/issues': issues, '/repos/org/a/pulls/7': mergedBy(7, seven) })
+    ).status['production-approval'];
+  // A later merge by a person must not hide an earlier one by a bot.
+  assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(2))]), 'drift');
+  assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(8))]), 'ok');
+  assert.equal(await status([productionPull(7, daysAgo(1))], null), 'unknown');
+  // Closed without a merge, or a project that only builds images.
+  assert.equal(await status([productionPull(7, null)]), 'not applicable');
+  assert.equal(await status([]), 'not applicable');
 });
 
 test('unreadable data is unknown and never passes', async () => {
@@ -268,9 +291,66 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   assert.deepEqual(preset.vulnerabilityAlerts.addLabels, ['security']);
   assert.equal(preset.semanticCommits, 'enabled');
   const names = labels.map(({ name }) => name);
-  for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change']) {
+  for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change', 'production']) {
     assert.ok(names.includes(name), name);
   }
+});
+
+test('the Renovate preset never merges our own images automatically', () => {
+  const { packageRules } = JSON.parse(read('default.json'));
+  const automerge = packageRules.findIndex((rule) => rule.automerge === true);
+  const own = packageRules.findIndex((rule) => rule.automerge === false);
+  // Later rules win, so the exemption must follow the general rule.
+  assert.ok(automerge >= 0 && own > automerge);
+  assert.ok(!packageRules[automerge].matchUpdateTypes.includes('major'));
+  assert.equal(packageRules[automerge].platformAutomerge, false);
+  // Without a lockfile Renovate compares the range itself.
+  const unstable = new RegExp(packageRules[automerge].matchCurrentVersion.slice(2, -1));
+  for (const version of ['0.8.1', 'v0.3.0', '^0.5.0', '>= 0.2.0', 'v0', '0-alpine']) assert.match(version, unstable);
+  for (const version of ['1.0.2', '^10.0.1', '26-slim']) assert.doesNotMatch(version, unstable);
+  const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
+  assert.match('ghcr.io/heey-global/in-case', pattern);
+  assert.doesNotMatch('node', pattern);
+});
+
+test('release outputs keep their path and use the tag as the title', async () => {
+  const of = (tag) => ({ id: 7, tag_name: tag, version: '1.2.3', sha: 'abc', body: 'notes' });
+  const nested = Object.fromEntries(Object.entries(of('api-v1.2.3')).map(([key, value]) => [`apps/api--${key}`, value]));
+  const releases = parseReleases({ paths_released: '[".","apps/api"]', ...of('v1.2.3'), ...nested });
+  assert.deepEqual(releases.map(({ path, tag }) => [path, tag]), [['.', 'v1.2.3'], ['apps/api', 'api-v1.2.3']]);
+  assert.deepEqual(parseReleases({ releases_created: 'false' }), []);
+  // An incomplete result must fail instead of building an undefined version.
+  assert.throws(() => parseReleases({ paths_released: '["."]' }), /no id/);
+
+  const calls = [];
+  const request = async (method, path, body) => {
+    calls.push([method, body]);
+    return { name: 'api: v1.2.3' };
+  };
+  await setTitles(request, 'org/a', releases.slice(1));
+  // Only the name: other fields could publish a draft or move "Latest".
+  assert.deepEqual(calls, [['GET', undefined], ['PATCH', { name: 'api-v1.2.3' }]]);
+});
+
+test('the release workflow never loses or repeats a release', () => {
+  const [, steps] = read('.github/workflows/release-please.yml').split('    steps:\n');
+  const [app, release, pullRequest] = ['Get a token of the release app', 'Create releases for', 'Open or update the'].map(
+    (name) => steps.split('- name: ').find((step) => step.startsWith(name)),
+  );
+  assert.ok(steps.indexOf(app) < steps.indexOf(release) && steps.indexOf(release) < steps.indexOf(pullRequest));
+  // A release created by the app would start tag workflows a second time.
+  assert.match(release, /token: \$\{\{ github\.token \}\}/);
+  assert.match(release, /skip-github-pull-request: true/);
+  assert.match(pullRequest, /token: \$\{\{ steps\.app\.outputs\.token \}\}/);
+  assert.match(pullRequest, /skip-github-release: true/);
+  assert.match(pullRequest, /continue-on-error: .*released == 'true'/);
+});
+
+test('the documented release caller grants every permission', () => {
+  const [header, body] = read('.github/workflows/release-please.yml').split('\non:\n');
+  const grants = (text) => [...text.matchAll(/^#? +(contents|issues|pull-requests): write$/gm)].map(([, scope]) => scope);
+  assert.deepEqual(grants(header).sort(), grants(body).sort());
+  assert.equal(grants(body).length, 3);
 });
 
 test('the documented caller grants every permission the package requests', () => {
