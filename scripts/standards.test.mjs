@@ -73,12 +73,6 @@ const mergeSettings = (changes) => ({
 });
 const NOW = Date.parse('2027-01-31T00:00:00Z');
 /** API responses of a repository that meets every check. */
-const productionPull = (number, mergedAt) => ({
-  number,
-  merged_at: mergedAt,
-  user: { login: 'release-bot[bot]' },
-  labels: [{ name: 'production' }],
-});
 const compliant = () => ({
   '/repos/org/a': { default_branch: 'main' },
   '/graphql': mergeSettings({}),
@@ -88,11 +82,9 @@ const compliant = () => ({
     packages: { 'apps/api': { component: 'api' }, 'apps/web': { component: 'web' } },
   }),
   '/repos/org/a/labels': labels,
-  '/repos/org/a/pulls': [
-    { number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] },
-    productionPull(8, '2027-01-02T00:00:00Z'),
-  ],
-  '/repos/org/a/pulls/8': { merged_by: { login: 'person', type: 'User' } },
+  '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] }],
+  '/repos/org/a/issues': [productionPull(8, new Date(NOW - 86_400_000).toISOString())],
+  '/repos/org/a/pulls/8': mergedBy(8, 'User'),
   '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.9.0'), release('api-v1.10.0')],
   '/repos/org/a/releases/latest': release('api-v1.10.0'),
   '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'active' }],
@@ -110,12 +102,20 @@ const compliant = () => ({
   '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'abc' },
 });
 
+const productionPull = (number, mergedAt) => ({ number, pull_request: { merged_at: mergedAt } });
+const mergedBy = (number, type) => ({ number, merged_by: type && { type } });
+
 /** Runs all checks; a number in `changes` is answered as that HTTP status. */
 async function check(changes = {}, { exceptions, latestComponent = 'api' } = {}) {
   const responses = { ...compliant(), ...changes };
   const request = createRequest('token', {
     fetchImpl: async (url, { method, body }) => {
       const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/issues')) {
+        assert.deepEqual([searchParams.get('labels'), searchParams.get('state')], ['production', 'closed']);
+        assert.ok(Date.parse(searchParams.get('since')) < NOW);
+      }
+      assert.ok(!url.slice(url.indexOf('?') + 1).includes('?'), `malformed query: ${url}`);
       if (pathname === '/graphql') assert.match(JSON.parse(body).query, /^query /);
       else assert.equal(method, 'GET', 'the report must stay read-only');
       const response = responses[pathname] ?? 404;
@@ -144,12 +144,7 @@ test('each deviation is reported by its own check only', async () => {
     'renovate-preset': { '/repos/org/a/contents/renovate.json': file({ extends: ['config:recommended'] }) },
     'package-version': { '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' } },
     labels: { '/repos/org/a/labels': labels.slice(1) },
-    'bot-labels': {
-      '/repos/org/a/pulls': [
-        { number: 9, user: { login: 'renovate[bot]' }, labels: [] },
-        productionPull(8, '2027-01-02T00:00:00Z'),
-      ],
-    },
+    'bot-labels': { '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [] }] },
     'release-tags': {
       '/repos/org/a/releases': [release('1.2.3'), release('web-v1.0.0'), release('api-v1.10.0')],
     },
@@ -163,7 +158,7 @@ test('each deviation is reported by its own check only', async () => {
     'squash-merge': { '/graphql': mergeSettings({ squashMergeCommitTitle: 'COMMIT_OR_PR_TITLE' }) },
     'tag-protection': { '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'evaluate' }] },
     'digest-age': { '/repos/org/a/rules/branches/main': [] },
-    'production-approval': { '/repos/org/a/pulls/8': { merged_by: { login: 'renovate[bot]', type: 'Bot' } } },
+    'production-approval': { '/repos/org/a/pulls/8': mergedBy(8, 'Bot') },
     'release-please': {
       '/repos/org/a/contents/release-please-config.json': file({
         packages: { '.': { component: 'server', 'include-component-in-tag': false }, web: { component: 'web' } },
@@ -177,20 +172,19 @@ test('each deviation is reported by its own check only', async () => {
   assert.deepEqual(Object.keys(cases).sort(), Object.keys((await check()).status).sort());
 });
 
-test('production approval looks at the pull request merged last', async () => {
-  const status = async (pulls) =>
+test('production approval covers every production merge of the last week', async () => {
+  const daysAgo = (days) => new Date(NOW - days * 86_400_000).toISOString();
+  const status = async (issues, seven = 'Bot') =>
     (
-      await check({
-        '/repos/org/a/pulls': pulls,
-        '/repos/org/a/pulls/7': { merged_by: { login: 'renovate[bot]', type: 'Bot' } },
-      })
+      await check({ '/repos/org/a/issues': issues, '/repos/org/a/pulls/7': mergedBy(7, seven) })
     ).status['production-approval'];
-  const older = productionPull(7, '2027-01-01T00:00:00Z');
-  const newer = productionPull(8, '2027-01-02T00:00:00Z');
-  assert.equal(await status([older, newer]), 'ok');
-  assert.equal(await status([older, productionPull(8, null)]), 'drift');
-  // Projects that only build images have no such pull requests.
-  assert.equal(await status([{ ...older, labels: [] }]), 'not applicable');
+  // A later merge by a person must not hide an earlier one by a bot.
+  assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(2))]), 'drift');
+  assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(8))]), 'ok');
+  assert.equal(await status([productionPull(7, daysAgo(1))], null), 'unknown');
+  // Closed without a merge, or a project that only builds images.
+  assert.equal(await status([productionPull(7, null)]), 'not applicable');
+  assert.equal(await status([]), 'not applicable');
 });
 
 test('unreadable data is unknown and never passes', async () => {
@@ -308,6 +302,7 @@ test('the Renovate preset never merges our own images automatically', () => {
   // Later rules win, so the exemption must follow the general rule.
   assert.ok(automerge >= 0 && own > automerge);
   assert.ok(!packageRules[automerge].matchUpdateTypes.includes('major'));
+  assert.equal(packageRules[automerge].platformAutomerge, false);
   const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
   assert.match('ghcr.io/heey-global/in-case', pattern);
   assert.doesNotMatch('node', pattern);
