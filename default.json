@@ -54,6 +54,17 @@
       "semanticCommitType": "fix"
     },
     {
+      "description": "Type lockfile-only updates of shipped packages as `fix`. `config:recommended` ends with a rule that types every update inside the declared range (for example within `^1.2.0`) as `chore`, even for runtime packages, so those would never be released. Development packages stay `chore`.",
+      "matchJsonata": ["isLockfileUpdate = true"],
+      "matchDepTypes": ["dependencies", "optionalDependencies", "require", "project.dependencies"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Type lock file maintenance as `fix`. It refreshes the indirect packages that ship with the product, and its pull request cannot tell them apart from development ones.",
+      "matchUpdateTypes": ["lockFileMaintenance"],
+      "semanticCommitType": "fix"
+    },
+    {
       "description": "Merge small updates once every check is green. They wait in the open release pull request, which a person merges. `platformAutomerge` is off so that Renovate itself waits for all checks, not only for the required ones. Pre-1.0 versions may break in a minor release and stay manual, as do major updates.",
       "matchUpdateTypes": ["patch", "minor", "digest", "pinDigest"],
       "matchCurrentVersion": "!/^[~^>= ]*v?0([^0-9]|$)/",
