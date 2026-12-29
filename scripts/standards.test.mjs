@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -351,6 +352,29 @@ test('the documented release caller grants every permission', () => {
   const grants = (text) => [...text.matchAll(/^#? +(contents|issues|pull-requests): write$/gm)].map(([, scope]) => scope);
   assert.deepEqual(grants(header).sort(), grants(body).sort());
   assert.equal(grants(body).length, 3);
+});
+
+test('only published releases of the shared package skip the digest cooldown', () => {
+  const workflow = read('.github/workflows/digest-age-check.yml');
+  const [body] = /^ {10}own_release_tag\(\) \{[\s\S]*?^ {10}\}$/m.exec(workflow);
+  const [released, other] = ['a'.repeat(40), 'b'.repeat(40)];
+  const run = ({ repo = 'Heey-Global/.github/.github/workflows/standards.yml', sha = released, ...release } = {}, api = 0) => {
+    const releases = [{ tag_name: 'v1.1.0', draft: false, prerelease: false, immutable: true, ...release }];
+    const refs = [{ ref: 'refs/tags/v1.1.0', object: { type: 'commit', sha: released } }, { ref: 'refs/tags/v9', object: { type: 'commit', sha: other } }];
+    const script = `set -euo pipefail
+gh() { [ "$API" = 0 ] || return 1; case "$2" in *releases*) printf '%s' "$RELEASES" ;; *) printf '%s' "$REFS" ;; esac; }
+${body}
+if tag=$(own_release_tag "$1" "$2"); then echo "$tag"; else echo cooldown; fi`;
+    const env = { ...process.env, API: String(api), RELEASES: JSON.stringify(releases), REFS: JSON.stringify(refs) };
+    return execFileSync('bash', ['-c', script, 'test', repo, sha], { env, encoding: 'utf8' }).trim();
+  };
+  assert.equal(run(), 'v1.1.0');
+  // A fork's commit and a tag without a release look the same by name.
+  assert.equal(run({ sha: 'c'.repeat(40) }), 'cooldown');
+  assert.equal(run({ sha: other }), 'cooldown');
+  for (const state of [{ draft: true }, { prerelease: true }, { immutable: false }]) assert.equal(run(state), 'cooldown');
+  for (const repo of ['heey-global/verity', 'evil/.github', 'Heey-Global/.github-x/a']) assert.equal(run({ repo }), 'cooldown');
+  assert.equal(run({}, 1), 'cooldown');
 });
 
 test('the documented caller grants every permission the package requests', () => {
