@@ -299,6 +299,16 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   }
 });
 
+test('the Renovate preset types shipped lockfile updates as fix', () => {
+  const { packageRules } = JSON.parse(read('default.json'));
+  const fixes = packageRules.filter((rule) => rule.semanticCommitType === 'fix');
+  // config:recommended types these as chore, and no release would contain them.
+  const lockfile = fixes.find((rule) => rule.matchJsonata?.includes('isLockfileUpdate = true'));
+  assert.ok(lockfile.matchDepTypes.includes('dependencies'));
+  assert.ok(!lockfile.matchDepTypes.includes('devDependencies'));
+  assert.ok(fixes.some((rule) => rule.matchUpdateTypes?.includes('lockFileMaintenance')));
+});
+
 test('the Renovate preset never merges our own images automatically', () => {
   const { packageRules } = JSON.parse(read('default.json'));
   const automerge = packageRules.findIndex((rule) => rule.automerge === true);
