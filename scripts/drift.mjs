@@ -244,14 +244,17 @@ export function createChecks(context) {
       if (!required) throw new Drift('the digest-age workflow is not required');
     },
     'production-approval': async () => {
-      const { environments } = await get('/environments?per_page=100');
-      const production = environments.find(({ name }) => name === 'production');
-      if (production?.protection_rules?.some(({ type }) => type === 'required_reviewers')) return;
-      const reviews = (await branchRules()).some(
-        ({ type, parameters }) =>
-          type === 'pull_request' && parameters.required_approving_review_count > 0,
-      );
-      if (!reviews) throw new Drift('production needs no approval by a person');
+      // A person's merge is the approval, so a bot must not have merged it.
+      const pulls = await get('/pulls?state=closed&sort=updated&direction=desc&per_page=100');
+      const newest = pulls
+        .filter((pull) => pull.merged_at && pull.labels.some(({ name }) => name === 'production'))
+        .sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
+      if (!newest) throw new Skip('no recently merged pull request labeled production');
+      const { merged_by: merger } = await get(`/pulls/${newest.number}`);
+      if (!merger) throw new Unknown(`#${newest.number}: merged by an unknown account`);
+      if (merger.type !== 'User') {
+        throw new Drift(`#${newest.number} was merged by ${merger.login}, not by a person`);
+      }
     },
   };
 }

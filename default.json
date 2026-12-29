@@ -46,6 +46,24 @@
         "pinDigest"
       ],
       "minimumReleaseAge": null
+    },
+    {
+      "description": "Type Dockerfile updates as `fix`. Base images ship with the product, but Renovate types them `chore` by default, so they would neither trigger a release nor appear in the changelog. Dev containers do not ship and stay `chore`. Repositories override this for Dockerfiles that only serve tests or CI.",
+      "matchManagers": ["dockerfile"],
+      "matchFileNames": ["!**/.devcontainer/**"],
+      "semanticCommitType": "fix"
+    },
+    {
+      "description": "Merge small updates once every check is green. They wait in the open release pull request, which a person merges. `platformAutomerge` is off so that Renovate itself waits for all checks, not only for the required ones. Pre-1.0 versions may break in a minor release and stay manual, as do major updates.",
+      "matchUpdateTypes": ["patch", "minor", "digest", "pinDigest"],
+      "matchCurrentVersion": "!/^v?0[.]/",
+      "automerge": true,
+      "platformAutomerge": false
+    },
+    {
+      "description": "Our own images are deployments: merging such an update puts a version into operation, so a person decides. A repository may allow it for its staging environment only. KEEP AFTER the rule above, because later rules win.",
+      "matchPackageNames": ["/^ghcr\\.io/heey-global//"],
+      "automerge": false
     }
   ]
 }

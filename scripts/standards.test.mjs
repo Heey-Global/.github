@@ -73,6 +73,12 @@ const mergeSettings = (changes) => ({
 });
 const NOW = Date.parse('2027-01-31T00:00:00Z');
 /** API responses of a repository that meets every check. */
+const productionPull = (number, mergedAt) => ({
+  number,
+  merged_at: mergedAt,
+  user: { login: 'release-bot[bot]' },
+  labels: [{ name: 'production' }],
+});
 const compliant = () => ({
   '/repos/org/a': { default_branch: 'main' },
   '/graphql': mergeSettings({}),
@@ -82,7 +88,11 @@ const compliant = () => ({
     packages: { 'apps/api': { component: 'api' }, 'apps/web': { component: 'web' } },
   }),
   '/repos/org/a/labels': labels,
-  '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] }],
+  '/repos/org/a/pulls': [
+    { number: 9, user: { login: 'renovate[bot]' }, labels: [{ name: 'dependencies' }] },
+    productionPull(8, '2027-01-02T00:00:00Z'),
+  ],
+  '/repos/org/a/pulls/8': { merged_by: { login: 'person', type: 'User' } },
   '/repos/org/a/releases': [release('web-v1.0.0'), release('api-v1.9.0'), release('api-v1.10.0')],
   '/repos/org/a/releases/latest': release('api-v1.10.0'),
   '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'active' }],
@@ -93,9 +103,6 @@ const compliant = () => ({
   '/repos/org/a/rules/branches/main': [
     { type: 'workflows', parameters: { workflows: [{ path: '.github/workflows/digest-age-check.yml' }] } },
   ],
-  '/repos/org/a/environments': {
-    environments: [{ name: 'production', protection_rules: [{ type: 'required_reviewers' }] }],
-  },
   '/repos/Heey-Global/.github/releases': [
     release('v1.0.0', { published_at: '2026-12-01T00:00:00Z' }),
     release('v1.1.0', { published_at: '2027-01-01T00:00:00Z' }),
@@ -137,7 +144,12 @@ test('each deviation is reported by its own check only', async () => {
     'renovate-preset': { '/repos/org/a/contents/renovate.json': file({ extends: ['config:recommended'] }) },
     'package-version': { '/repos/Heey-Global/.github/commits/v1.1.0': { sha: 'def' } },
     labels: { '/repos/org/a/labels': labels.slice(1) },
-    'bot-labels': { '/repos/org/a/pulls': [{ number: 9, user: { login: 'renovate[bot]' }, labels: [] }] },
+    'bot-labels': {
+      '/repos/org/a/pulls': [
+        { number: 9, user: { login: 'renovate[bot]' }, labels: [] },
+        productionPull(8, '2027-01-02T00:00:00Z'),
+      ],
+    },
     'release-tags': {
       '/repos/org/a/releases': [release('1.2.3'), release('web-v1.0.0'), release('api-v1.10.0')],
     },
@@ -151,7 +163,7 @@ test('each deviation is reported by its own check only', async () => {
     'squash-merge': { '/graphql': mergeSettings({ squashMergeCommitTitle: 'COMMIT_OR_PR_TITLE' }) },
     'tag-protection': { '/repos/org/a/rulesets': [{ id: 1, target: 'tag', enforcement: 'evaluate' }] },
     'digest-age': { '/repos/org/a/rules/branches/main': [] },
-    'production-approval': { '/repos/org/a/environments': { environments: [] } },
+    'production-approval': { '/repos/org/a/pulls/8': { merged_by: { login: 'renovate[bot]', type: 'Bot' } } },
     'release-please': {
       '/repos/org/a/contents/release-please-config.json': file({
         packages: { '.': { component: 'server', 'include-component-in-tag': false }, web: { component: 'web' } },
@@ -163,6 +175,22 @@ test('each deviation is reported by its own check only', async () => {
     assert.deepEqual(results.filter(({ status }) => status !== 'ok').map((r) => [r.check, r.status]), [[name, 'drift']]);
   }
   assert.deepEqual(Object.keys(cases).sort(), Object.keys((await check()).status).sort());
+});
+
+test('production approval looks at the pull request merged last', async () => {
+  const status = async (pulls) =>
+    (
+      await check({
+        '/repos/org/a/pulls': pulls,
+        '/repos/org/a/pulls/7': { merged_by: { login: 'renovate[bot]', type: 'Bot' } },
+      })
+    ).status['production-approval'];
+  const older = productionPull(7, '2027-01-01T00:00:00Z');
+  const newer = productionPull(8, '2027-01-02T00:00:00Z');
+  assert.equal(await status([older, newer]), 'ok');
+  assert.equal(await status([older, productionPull(8, null)]), 'drift');
+  // Projects that only build images have no such pull requests.
+  assert.equal(await status([{ ...older, labels: [] }]), 'not applicable');
 });
 
 test('unreadable data is unknown and never passes', async () => {
@@ -271,6 +299,18 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   for (const name of [...preset.addLabels, ...preset.vulnerabilityAlerts.addLabels, 'breaking-change']) {
     assert.ok(names.includes(name), name);
   }
+});
+
+test('the Renovate preset never merges our own images automatically', () => {
+  const { packageRules } = JSON.parse(read('default.json'));
+  const automerge = packageRules.findIndex((rule) => rule.automerge === true);
+  const own = packageRules.findIndex((rule) => rule.automerge === false);
+  // Later rules win, so the exemption must follow the general rule.
+  assert.ok(automerge >= 0 && own > automerge);
+  assert.ok(!packageRules[automerge].matchUpdateTypes.includes('major'));
+  const pattern = new RegExp(packageRules[own].matchPackageNames[0].slice(1, -1));
+  assert.match('ghcr.io/heey-global/in-case', pattern);
+  assert.doesNotMatch('node', pattern);
 });
 
 test('the documented caller grants every permission the package requests', () => {
