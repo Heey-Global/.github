@@ -8,6 +8,10 @@ class Unknown extends Error {}
 class Skip extends Error {}
 
 const SEMVER_TAG = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+)\.(\d+)\.(\d+)$/;
+// GitHub records a merge in the Verity app under the app's bot account. Only
+// people can merge there: Verity refuses merge requests from agent sandboxes
+// (Heey-Global/verity, packages/server/src/brokered-forge-rest.ts).
+const MERGES_FOR_PEOPLE = ['verity-fcgzv6b1[bot]'];
 const RENOVATE_FILES = ['renovate.json', '.github/renovate.json', '.renovaterc.json', '.renovaterc'];
 
 /** `v1.2.3` belongs to component `root`, `api-v1.2.3` to `api`. */
@@ -251,7 +255,10 @@ export function createChecks(context) {
       const merged = issues.filter(({ pull_request: pull }) => pull?.merged_at >= since);
       if (merged.length === 0) throw new Skip('no pull request labeled production merged in the last week');
       const pulls = await Promise.all(merged.map(({ number }) => get(`/pulls/${number}`)));
-      const byBot = pulls.filter(({ merged_by: merger }) => merger && merger.type !== 'User');
+      const byBot = pulls.filter(
+        ({ merged_by: merger }) =>
+          merger && merger.type !== 'User' && !MERGES_FOR_PEOPLE.includes(merger.login),
+      );
       if (byBot.length > 0) {
         throw new Drift(`not merged by a person: ${byBot.map(({ number }) => `#${number}`).join(', ')}`);
       }

@@ -105,7 +105,7 @@ const compliant = () => ({
 });
 
 const productionPull = (number, mergedAt) => ({ number, pull_request: { merged_at: mergedAt } });
-const mergedBy = (number, type) => ({ number, merged_by: type && { type } });
+const mergedBy = (number, type, login = 'renovate[bot]') => ({ number, merged_by: type && { type, login } });
 
 /** Runs all checks; a number in `changes` is answered as that HTTP status. */
 async function check(changes = {}, { exceptions, latestComponent = 'api' } = {}) {
@@ -176,14 +176,16 @@ test('each deviation is reported by its own check only', async () => {
 
 test('production approval covers every production merge of the last week', async () => {
   const daysAgo = (days) => new Date(NOW - days * 86_400_000).toISOString();
-  const status = async (issues, seven = 'Bot') =>
+  const status = async (issues, seven = 'Bot', login) =>
     (
-      await check({ '/repos/org/a/issues': issues, '/repos/org/a/pulls/7': mergedBy(7, seven) })
+      await check({ '/repos/org/a/issues': issues, '/repos/org/a/pulls/7': mergedBy(7, seven, login) })
     ).status['production-approval'];
   // A later merge by a person must not hide an earlier one by a bot.
   assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(2))]), 'drift');
   assert.equal(await status([productionPull(8, daysAgo(1)), productionPull(7, daysAgo(8))]), 'ok');
   assert.equal(await status([productionPull(7, daysAgo(1))], null), 'unknown');
+  // A person merging in Verity appears as its app, unlike any other bot.
+  assert.equal(await status([productionPull(7, daysAgo(1))], 'Bot', 'verity-fcgzv6b1[bot]'), 'ok');
   // Closed without a merge, or a project that only builds images.
   assert.equal(await status([productionPull(7, null)]), 'not applicable');
   assert.equal(await status([]), 'not applicable');
