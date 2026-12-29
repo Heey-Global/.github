@@ -8,8 +8,9 @@ class Unknown extends Error {}
 class Skip extends Error {}
 
 const SEMVER_TAG = /^(?:([a-z0-9]+(?:-[a-z0-9]+)*)-)?v(\d+)\.(\d+)\.(\d+)$/;
-// GitHub records a merge in the Verity app under the app's bot account. Agents
-// may not merge there, so such a merge is a person's decision.
+// GitHub records a merge in the Verity app under the app's bot account. Only
+// people can merge there: Verity refuses merge requests from agent sandboxes
+// (Heey-Global/verity, packages/server/src/brokered-forge-rest.ts).
 const MERGES_FOR_PEOPLE = ['verity-fcgzv6b1[bot]'];
 const RENOVATE_FILES = ['renovate.json', '.github/renovate.json', '.renovaterc.json', '.renovaterc'];
 
