@@ -63,6 +63,11 @@ name: Digest Age Check
 # blocked — mirroring the `minimumReleaseAge: null` carve-out those
 # same images get in default.json.
 #
+# The shared package in Heey-Global/.github is exempt too, but only at the
+# commit of a published, immutable release. The repository name alone proves
+# nothing: GitHub also serves commits from forks and unmerged branches under
+# it. Third-party actions inside the package were aged in its own PRs.
+#
 # SSRF: registry/realm hosts come from the attacker-controlled image
 # ref, so both are resolved + range-checked against private/metadata
 # IPs and curl is pinned (--resolve) to the validated address. Registry
@@ -203,6 +208,26 @@ jobs:
             apirepo=$(printf '%s' "$repo" | cut -d/ -f1-2)
             date=$(gh api "repos/$apirepo/commits/$sha" -q '.commit.committer.date' 2>/dev/null || true)
             printf '%s' "$date"
+          }
+
+          # --- own package: commit of a published release -------------
+          # Echo the release tag, or fail so that the cooldown applies.
+          own_release_tag() {  # owner/repo[/path]  sha40
+            local repo sha releases refs tag
+            repo=$(printf '%s' "$1" | cut -d/ -f1-2 | tr '[:upper:]' '[:lower:]')
+            sha="$2"
+            [ "$repo" = 'heey-global/.github' ] || return 1
+            releases=$(gh api 'repos/Heey-Global/.github/releases?per_page=100' 2>/dev/null) || return 1
+            # Tag refs, because `commits/<name>` would also accept a branch.
+            refs=$(gh api 'repos/Heey-Global/.github/git/matching-refs/tags/v' 2>/dev/null) || return 1
+            tag=$(jq -rn --arg sha "$sha" \
+              --slurpfile releases <(printf '%s' "$releases") \
+              --slurpfile refs <(printf '%s' "$refs") '
+              [$releases[0][] | select(.draft == false and .prerelease == false and .immutable == true) | .tag_name] as $tags
+              | [$refs[0][] | select(.object.type == "commit" and .object.sha == $sha)
+                 | .ref | ltrimstr("refs/tags/") | select(IN($tags[]))][0] // empty' 2>/dev/null) || return 1
+            [ -n "$tag" ] || return 1
+            printf '%s' "$tag"
           }
 
           # --- Docker digest -> config `.created` --------------------
@@ -417,6 +442,11 @@ jobs:
             key="$repo@$sha"
             [ -n "${SEEN_ACTION[$key]:-}" ] && continue
             SEEN_ACTION[$key]=1
+            if tag=$(own_release_tag "$repo" "$sha"); then
+              echo "skip (own release $tag): $repo@$sha"
+              report "$repo@$sha" "action" "—" ":fast_forward: own release $tag"
+              continue
+            fi
             verdict "$repo@$sha" "action" "$(resolve_action "$repo" "$sha")"
           done < <(printf '%s\n' "$ADDED" \
                    | grep -oiE 'uses:[[:space:]]*[A-Za-z0-9._-]+/[A-Za-z0-9._/-]+@[0-9a-f]+' || true)
