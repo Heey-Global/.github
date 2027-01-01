@@ -304,6 +304,8 @@ test('the Renovate preset proposes security updates from both sources without a 
   // Off by default in Renovate: dropping it would only mean fewer pull requests.
   assert.equal(preset.osvVulnerabilityAlerts, true);
   assert.equal(preset.vulnerabilityAlerts.minimumReleaseAge, '0 days');
+  // Without it a repository's nightly merge window also delays green security updates.
+  assert.deepEqual(preset.vulnerabilityAlerts.automergeSchedule, ['at any time']);
 });
 
 test('the Renovate preset types shipped lockfile updates as fix', () => {
