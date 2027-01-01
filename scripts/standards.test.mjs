@@ -357,6 +357,19 @@ test('the Renovate preset waits three days for third-party releases only', () =>
   ]) assert.ok(!skipsWait(datasource, name), `${datasource} ${name}`);
 });
 
+test('the Renovate preset leaves new versions of the shared package to a person', () => {
+  const { packageRules } = JSON.parse(read('default.json'));
+  const automerge = packageRules.findLastIndex((rule) => rule.automerge === true);
+  const manual = packageRules.findIndex(
+    (rule) => rule.automerge === false && rule.matchDatasources?.includes('github-tags'),
+  );
+  // Without a cooldown, an automatic merge would reach every project at once.
+  assert.ok(automerge >= 0 && manual > automerge);
+  const [, body, flags] = /^\/(.*)\/(i?)$/.exec(packageRules[manual].matchPackageNames[0]);
+  assert.match('Heey-Global/.github', new RegExp(body, flags));
+  assert.doesNotMatch('actions/checkout', new RegExp(body, flags));
+});
+
 test('release outputs keep their path and use the tag as the title', async () => {
   const of = (tag) => ({ id: 7, tag_name: tag, version: '1.2.3', sha: 'abc', body: 'notes' });
   const nested = Object.fromEntries(Object.entries(of('api-v1.2.3')).map(([key, value]) => [`apps/api--${key}`, value]));

@@ -86,6 +86,12 @@
       "description": "Our own images are deployments: merging such an update puts a version into operation, so a person decides. A repository may allow it for its staging environment only. KEEP AFTER the rule above, because later rules win.",
       "matchPackageNames": ["/^ghcr\\.io/heey-global//"],
       "automerge": false
+    },
+    {
+      "description": "A person merges new versions of the shared package, so that one project can try a version before the others adopt it. They have no cooldown, so merging them automatically would roll a faulty version out everywhere at once. KEEP AFTER the automerge rule, because later rules win.",
+      "matchDatasources": ["github-tags", "github-releases", "github-digest"],
+      "matchPackageNames": ["/^heey-global/\\.github$/i"],
+      "automerge": false
     }
   ]
 }
