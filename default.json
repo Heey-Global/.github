@@ -48,6 +48,17 @@
       "minimumReleaseAge": null
     },
     {
+      "description": "No cooldown for our own images. The 3 days protect against compromised third-party releases; these images are built from our own repositories. Only the wait is removed: the merge rules below still apply. Mirrors the default allowlist of the `digest-age` workflow.",
+      "matchPackageNames": ["/^ghcr\\.io/(heey-global|h-teske)//"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "No cooldown for packages from our own GitHub organization, such as the shared workflows. Limited to GitHub datasources, because the same name in another registry (Docker Hub, Packagist) would not prove that it is ours. `digest-age` still accepts only published, immutable releases of Heey-Global/.github without a wait.",
+      "matchDatasources": ["github-tags", "github-releases", "github-digest"],
+      "matchPackageNames": ["/^heey-global//i"],
+      "minimumReleaseAge": null
+    },
+    {
       "description": "Type Dockerfile updates as `fix`. Base images ship with the product, but Renovate types them `chore` by default, so they would neither trigger a release nor appear in the changelog. Dev containers do not ship and stay `chore`. Repositories override this for Dockerfiles that only serve tests or CI.",
       "matchManagers": ["dockerfile"],
       "matchFileNames": ["!**/.devcontainer/**"],

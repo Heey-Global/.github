@@ -326,6 +326,37 @@ test('the Renovate preset never merges our own images automatically', () => {
   assert.doesNotMatch('node', pattern);
 });
 
+test('the Renovate preset waits three days for third-party releases only', () => {
+  const preset = JSON.parse(read('default.json'));
+  assert.equal(preset.minimumReleaseAge, '3 days');
+  const exempt = preset.packageRules.filter((rule) => rule.minimumReleaseAge === null && !rule.matchUpdateTypes);
+  const skipsWait = (datasource, name) =>
+    exempt.some(
+      (rule) =>
+        (!rule.matchDatasources || rule.matchDatasources.includes(datasource)) &&
+        // A rule without names would silently exempt every package.
+        (rule.matchPackageNames ?? ['/^/']).some((pattern) => {
+          const [, body, flags] = /^\/(.*)\/(i?)$/.exec(pattern);
+          return new RegExp(body, flags).test(name);
+        }),
+    );
+  for (const [datasource, name] of [
+    ['docker', 'ghcr.io/heey-global/in-case'],
+    ['docker', 'ghcr.io/h-teske/audio-converter'],
+    ['github-tags', 'Heey-Global/.github'],
+  ]) assert.ok(skipsWait(datasource, name), name);
+  for (const [datasource, name] of [
+    ['docker', 'node'],
+    ['docker', 'heey-global/in-case'],
+    ['docker', 'ghcr.io/heey-global-fake/in-case'],
+    ['docker', 'docker.io/ghcr.io/heey-global/in-case'],
+    ['npm', 'eslint'],
+    ['packagist', 'heey-global/in-case'],
+    ['github-tags', 'actions/checkout'],
+    ['github-tags', 'heey-global-fake/.github'],
+  ]) assert.ok(!skipsWait(datasource, name), `${datasource} ${name}`);
+});
+
 test('release outputs keep their path and use the tag as the title', async () => {
   const of = (tag) => ({ id: 7, tag_name: tag, version: '1.2.3', sha: 'abc', body: 'notes' });
   const nested = Object.fromEntries(Object.entries(of('api-v1.2.3')).map(([key, value]) => [`apps/api--${key}`, value]));
