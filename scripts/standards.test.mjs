@@ -299,6 +299,13 @@ test('the Renovate preset uses labels that exist in labels.yml', () => {
   }
 });
 
+test('the Renovate preset proposes security updates from both sources without a wait', () => {
+  const preset = JSON.parse(read('default.json'));
+  // Off by default in Renovate: dropping it would only mean fewer pull requests.
+  assert.equal(preset.osvVulnerabilityAlerts, true);
+  assert.equal(preset.vulnerabilityAlerts.minimumReleaseAge, '0 days');
+});
+
 test('the Renovate preset types shipped lockfile updates as fix', () => {
   const { packageRules } = JSON.parse(read('default.json'));
   const fixes = packageRules.filter((rule) => rule.semanticCommitType === 'fix');
