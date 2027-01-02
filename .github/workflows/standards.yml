@@ -48,6 +48,12 @@ on:
         description: 'Accepted deviations, one `check: reason` per line'
         type: string
         default: ''
+      lockfile-sources:
+        description: >-
+          Package sources besides registry.npmjs.org that lockfiles may use, one
+          URL prefix per line, such as https://codeload.github.com/org/repo/
+        type: string
+        default: ''
 
 permissions: {}
 
@@ -92,6 +98,42 @@ jobs:
       - run: node scripts/pr-standards.mjs breaking-change
         env:
           GH_TOKEN: ${{ github.token }}
+
+  lockfiles:
+    name: lockfiles
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+    runs-on: ${{ github.event.repository.visibility == 'public' && 'ubuntu-latest' || fromJSON('["self-hosted", "dev-server", "X64"]') }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: standards
+          persist-credentials: false
+      # Data only: nothing from the pull request is executed or installed. A
+      # lockfile name missing here fails the check instead of being skipped,
+      # because the file list comes from the git index.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: project
+          sparse-checkout: |
+            package-lock.json
+            npm-shrinkwrap.json
+            pnpm-lock.yaml
+            yarn.lock
+            bun.lock
+            bun.lockb
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26'
+      - run: node standards/scripts/lockfiles.mjs project
+        env:
+          LOCKFILE_SOURCES: ${{ inputs.lockfile-sources }}
 
   labels:
     name: labels

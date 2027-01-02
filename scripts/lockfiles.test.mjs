@@ -1,0 +1,208 @@
+import { execFileSync } from 'node:child_process';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { checkLockfile, checkRepository, formatResults, FORMATS, parseSources } from './lockfiles.mjs';
+import { parsePnpmLock } from './pnpm-lock.mjs';
+
+const integrity = `sha512-${'a'.repeat(86)}==`;
+const registry = 'https://registry.npmjs.org';
+const good = { version: '1.0.0', resolved: `${registry}/foo/-/foo-1.0.0.tgz`, integrity };
+
+const npm = (entry, path = 'node_modules/foo') =>
+  JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'root' }, [path]: entry } });
+const npmProblems = (entry, path, allowed) => checkLockfile('package-lock.json', npm(entry, path), allowed);
+
+test('accepts the package sources npm writes', () => {
+  const entries = [
+    [good],
+    [{ ...good, resolved: `${registry}/@scope/foo/-/foo-1.0.0.tgz` }, 'node_modules/a/node_modules/@scope/foo'],
+    [{ ...good, resolved: `${registry}/@scope%2ffoo/-/foo-1.0.0.tgz` }, 'node_modules/@scope/foo'],
+    [{ ...good, name: 'bar', resolved: `${registry}/bar/-/bar-1.0.0.tgz` }],
+    [{ ...good, integrity: `sha1-abc= ${integrity}` }],
+    [{ link: true, resolved: 'packages/foo' }],
+    [{ name: 'foo', version: '1.0.0' }, 'packages/foo'],
+    [{ version: '1.0.0', inBundle: true }, 'node_modules/a/node_modules/foo'],
+    [{ version: '1.0.0', resolved: 'file:vendor/foo.tgz' }],
+  ];
+  for (const [entry, path] of entries) assert.deepEqual(npmProblems(entry, path), [], JSON.stringify(entry));
+});
+
+test('reports manipulated npm packages', () => {
+  const entries = [
+    [{ ...good, resolved: 'https://evil.example/foo/-/foo-1.0.0.tgz' }, /foreign source/],
+    [{ ...good, resolved: 'https://registry.npmjs.org.evil.example/foo/-/foo-1.0.0.tgz' }, /foreign source/],
+    [{ ...good, resolved: 'https://registry.npmjs.org@evil.example/foo/-/foo-1.0.0.tgz' }, /foreign source/],
+    [{ ...good, resolved: 'http://registry.npmjs.org/foo/-/foo-1.0.0.tgz' }, /foreign source/],
+    [{ ...good, resolved: `git+ssh://git@github.com/evil/foo.git#${'a'.repeat(40)}` }, /foreign source/],
+    [{ ...good, resolved: `${registry}/evil/-/foo-1.0.0.tgz` }, /does not belong to foo/],
+    [{ ...good, resolved: `${registry}/bar/-/foo-1.0.0.tgz` }, /does not belong to foo/],
+    [{ ...good, resolved: `${registry}/foo/-/../../evil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
+    [{ ...good, resolved: `${registry}/foo/-/..%2f..%2fevil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
+    [{ ...good, integrity: undefined }, /no sha512/],
+    [{ ...good, integrity: 'sha1-abc=' }, /no sha512/],
+    // npm ignores a malformed checksum and would install the package unverified.
+    [{ ...good, integrity: 'sha512-' }, /no sha512/],
+    [{ version: '1.0.0' }, /no sha512/],
+    [{ version: 'https://evil.example/foo.tgz', integrity }, /unknown source/],
+    [{ link: true, resolved: 'https://evil.example/foo.tgz' }, /foreign source/],
+    [{ ...good, inBundle: true, resolved: 'https://evil.example/foo.tgz' }, /foreign source/],
+  ];
+  for (const [entry, expected] of entries) {
+    const problems = npmProblems(entry);
+    assert.equal(problems.length, 1, JSON.stringify(entry));
+    assert.match(problems[0], expected);
+  }
+  assert.match(npmProblems({ resolved: 'https://evil.example/foo.tgz' }, 'packages/foo')[0], /foreign source/);
+});
+
+test('checks the nested tree of old npm lockfiles', () => {
+  const check = (entry, lock = { lockfileVersion: 1 }) =>
+    checkLockfile('npm-shrinkwrap.json', JSON.stringify({ ...lock, dependencies: { a: { ...good, resolved: `${registry}/a/-/a-1.0.0.tgz`, dependencies: { foo: entry } } } }));
+  assert.deepEqual(check(good), []);
+  assert.deepEqual(check({ version: 'file:packages/foo' }), []);
+  assert.deepEqual(check({ version: '1.0.0', bundled: true }), []);
+  assert.deepEqual(check({ ...good, version: 'npm:bar@1.0.0', resolved: `${registry}/bar/-/bar-1.0.0.tgz` }), []);
+  const evil = { ...good, resolved: 'https://evil.example/foo.tgz' };
+  assert.match(check(evil)[0], /^a > foo: foreign source/);
+  assert.match(check({ version: 'https://evil.example/foo.tgz', integrity })[0], /foreign source/);
+  assert.match(check({ ...evil, version: 'file:packages/foo' })[0], /foreign source/);
+  // Old npm releases read this tree even when `packages` is clean.
+  assert.match(check(evil, { lockfileVersion: 2, packages: {} })[0], /foreign source/);
+});
+
+const pnpm = (key, resolution, version = '9.0') =>
+  `lockfileVersion: '${version}'\n\npackages:\n\n  ${key}:\n    resolution: ${resolution}\n    engines: {node: '>=8'}\n`;
+const pnpmProblems = (...args) => checkLockfile('pnpm-lock.yaml', pnpm(...args));
+
+test('accepts the package sources pnpm writes', () => {
+  const entries = [
+    ['foo@1.0.0', `{integrity: ${integrity}}`],
+    ["'@scope/foo@1.0.0-rc.1'", `{integrity: ${integrity}}`],
+    ['/foo@1.0.0(bar@2.0.0)', `{integrity: ${integrity}}`, '6.0'],
+    ['foo@1.0.0', `{integrity: ${integrity}, tarball: ${registry}/foo/-/foo-1.0.0.tgz}`],
+    ['foo@file:packages/foo', '{directory: packages/foo, type: directory}'],
+    ['foo@file:foo.tgz', `{integrity: ${integrity}, tarball: file:foo.tgz}`],
+  ];
+  for (const entry of entries) assert.deepEqual(pnpmProblems(...entry), [], entry.join(' '));
+});
+
+test('reports manipulated pnpm packages', () => {
+  const entries = [
+    ['foo@1.0.0', `{integrity: ${integrity}, tarball: https://evil.example/foo.tgz}`, /foreign source/],
+    ['foo@1.0.0', `{integrity: ${integrity}, tarball: ${registry}/evil/-/evil-1.0.0.tgz}`, /does not belong to foo/],
+    ['foo@1.0.0', `{tarball: ${registry}/foo/-/foo-1.0.0.tgz}`, /no sha512/],
+    ['foo@1.0.0', '{integrity: sha1-abc=}', /no sha512/],
+    ['foo@https://evil.example/foo.tgz', `{integrity: ${integrity}}`, /unknown source/],
+    ['foo@1.0.0', `{commit: ${'a'.repeat(40)}, repo: https://github.com/evil/foo.git, type: git}`, /foreign source/],
+    ['foo@1.0.0', '{type: binary, url: https://evil.example/foo}', /unknown source type binary/],
+  ];
+  for (const [key, resolution, expected] of entries) {
+    const problems = pnpmProblems(key, resolution);
+    assert.equal(problems.length, 1, resolution);
+    assert.match(problems[0], expected);
+  }
+});
+
+test('checks every document of a pnpm lockfile', () => {
+  const clean = pnpm('foo@1.0.0', `{integrity: ${integrity}}`);
+  const evil = pnpm('foo@1.0.0', `{integrity: ${integrity}, tarball: https://evil.example/foo.tgz}`);
+  for (const text of [`---\n${clean}---\n${evil}`, `---\n${evil}---\n${clean}`]) {
+    assert.match(checkLockfile('pnpm-lock.yaml', text).join(), /foreign source/);
+  }
+  assert.deepEqual(checkLockfile('pnpm-lock.yaml', `---\n${clean}\n---\n${clean}`), []);
+});
+
+test('reads the structures pnpm writes', () => {
+  const [lock] = parsePnpmLock(
+    [
+      'importers:', '  .:', '    dependencies:', "      '@s/a':", '        specifier: ^1.0.0', "        version: 1.0.0(b@2.0.0)", '',
+      'packages:', '  a@1.0.0:', '    cpu: [x64, arm64]', '    deprecated: |-', '      resolution: {tarball: text}', '', '      more', '    os:', '      - linux',
+      '    bundled:', '    - b', '    variants:', '      - resolution:', '          type: binary', '        targets:', '          - os: linux', 'empty: {}', '',
+    ].join('\n'),
+  );
+  assert.equal(lock.get('importers').get('.').get('dependencies').get('@s/a').get('version'), '1.0.0(b@2.0.0)');
+  const entry = lock.get('packages').get('a@1.0.0');
+  assert.deepEqual([...entry.keys()], ['cpu', 'deprecated', 'os', 'bundled', 'variants']);
+  assert.deepEqual([entry.get('cpu'), entry.get('os'), entry.get('bundled')], [['x64', 'arm64'], ['linux'], ['b']]);
+  assert.equal(entry.get('variants')[0].get('targets')[0].get('os'), 'linux');
+  assert.equal(lock.get('empty').size, 0);
+});
+
+test('rejects YAML that pnpm would read differently or does not write', () => {
+  const lines = [
+    'a: &x 1', 'a: *x', 'a: !!str b', '<<: {a: b}', '? a', 'a: b # comment', '# comment', 'a: b\n  c', 'a: 1\na: 2', "a: 'x", 'a: {b: c',
+    'a: {b: 1, b: 2}', 'a: {b}', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
+  ];
+  for (const text of lines) assert.throws(() => parsePnpmLock(text), /^Error: line \d+/, text);
+});
+
+test('a lockfile that cannot be checked is a problem', () => {
+  for (const [path, text] of [
+    ['yarn.lock', ''], ['bun.lock', ''], ['bun.lockb', ''],
+    ['package-lock.json', '<<<<<<< HEAD'], ['package-lock.json', '{}'], ['package-lock.json', '{"lockfileVersion":4,"packages":{}}'],
+    ['package-lock.json', '{"lockfileVersion":3}'],
+    ['pnpm-lock.yaml', ''], ['pnpm-lock.yaml', "lockfileVersion: '5.4'\n"], ['pnpm-lock.yaml', '---\n{\n\t"lockfileVersion": "13.0",\n}\n'],
+  ]) {
+    assert.match(checkLockfile(path, text)[0], /^cannot be checked: /, `${path} ${text}`);
+  }
+});
+
+test('additional sources allow one path only and still need a checksum', () => {
+  const allowed = parseSources('https://codeload.github.com/org/repo/\n\n git+ssh://git@github.com/org/ \n');
+  const problems = (resolved, rest) => npmProblems({ ...good, resolved, ...rest }, undefined, allowed);
+  assert.deepEqual(problems('https://codeload.github.com/org/repo/tar.gz/abc'), []);
+  assert.match(problems('https://codeload.github.com/org/repo/tar.gz/abc', { integrity: undefined })[0], /no sha512/);
+  assert.match(problems('https://codeload.github.com/org/repo-evil/tar.gz/abc')[0], /foreign source/);
+  assert.match(problems('https://codeload.github.com/org/repo/../../evil/repo/tar.gz/abc')[0], /foreign source/);
+  assert.match(problems('https://codeload.github.com/org/repo/..%2f..%2fevil/abc')[0], /foreign source/);
+  assert.deepEqual(problems(`git+ssh://git@github.com/org/foo.git#${'a'.repeat(40)}`, { integrity: undefined }), []);
+  assert.match(problems('git+ssh://git@github.com/org/foo.git#main')[0], /no fixed commit/);
+  for (const line of ['https://example.com/', 'https://example.com/org', 'http://example.com/org/', 'example.com/org/']) {
+    assert.throws(() => parseSources(line), /lockfile-sources/, line);
+  }
+});
+
+test('finds committed lockfiles in every folder and does not follow links', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'lockfiles-'));
+  const git = (...args) => execFileSync('git', ['-C', directory, ...args]);
+  try {
+    git('init', '-q');
+    mkdirSync(join(directory, 'apps/wéb app'), { recursive: true });
+    writeFileSync(join(directory, 'apps/wéb app/package-lock.json'), npm({ ...good, resolved: 'https://evil.example/x.tgz' }));
+    writeFileSync(join(directory, 'package-lock.json'), npm(good));
+    writeFileSync(join(directory, 'my-package-lock.json'), 'not a lockfile');
+    symlinkSync('/etc/hostname', join(directory, 'pnpm-lock.yaml'));
+    git('add', '.');
+    // Only the index counts, as the workflow checks out lockfiles only.
+    rmSync(join(directory, 'apps'), { recursive: true });
+    const results = Object.fromEntries(checkRepository(directory).map(({ path, problems }) => [path, problems]));
+    assert.deepEqual(Object.keys(results).sort(), ['apps/wéb app/package-lock.json', 'package-lock.json', 'pnpm-lock.yaml']);
+    assert.match(results['apps/wéb app/package-lock.json'][0], /foreign source/);
+    assert.deepEqual(results['package-lock.json'], []);
+    assert.match(results['pnpm-lock.yaml'][0], /not a regular file/);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('untrusted text stays inside its annotation', () => {
+  const lines = formatResults([
+    { path: 'a,b:\n::error::x/yarn.lock', problems: ['x\r\n::add-mask::y %0A'] },
+    { path: 'c\n::error::x', problems: [] },
+    { path: 'd', problems: Array(25).fill('p') },
+  ]);
+  assert.equal(lines[0], '::error file=a%2Cb%3A%0A%3A%3Aerror%3A%3Ax/yarn.lock::x%0D%0A::add-mask::y %250A');
+  assert.ok(lines.every((line) => !/[\r\n]/.test(line)));
+  assert.equal(lines.at(-1), '::error file=d::5 more problems');
+  assert.deepEqual(formatResults([]), ['No lockfiles found.']);
+});
+
+test('the workflow checks out every lockfile the check looks for', () => {
+  const workflow = readFileSync(new URL('../.github/workflows/standards.yml', import.meta.url), 'utf8');
+  // Otherwise the check would fail on a file it cannot read, in every project that has one.
+  const [, patterns] = /path: project\n +sparse-checkout: \|\n((?: {12}\S+\n)+)/.exec(workflow);
+  assert.deepEqual(patterns.trim().split(/\s+/).sort(), Object.keys(FORMATS).sort());
+});
