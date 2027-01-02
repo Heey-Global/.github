@@ -12,7 +12,14 @@ const registry = 'https://registry.npmjs.org';
 const good = { version: '1.0.0', resolved: `${registry}/foo/-/foo-1.0.0.tgz`, integrity };
 
 const npm = (entry, path = 'node_modules/foo') =>
-  JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'root' }, [path]: entry } });
+  JSON.stringify({
+    lockfileVersion: 3,
+    packages: {
+      '': { name: 'root', dependencies: { foo: 'npm:bar@^1.0.0' } },
+      'node_modules/a': { ...good, resolved: `${registry}/a/-/a-1.0.0.tgz`, bundleDependencies: ['foo'] },
+      [path]: entry,
+    },
+  });
 const npmProblems = (entry, path, allowed) => checkLockfile('package-lock.json', npm(entry, path), allowed);
 
 test('accepts the package sources npm writes', () => {
@@ -41,6 +48,9 @@ test('reports manipulated npm packages', () => {
     [{ ...good, resolved: `${registry}/bar/-/foo-1.0.0.tgz` }, /does not belong to foo/],
     [{ ...good, resolved: `${registry}/foo/-/../../evil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
     [{ ...good, resolved: `${registry}/foo/-/..%2f..%2fevil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
+    [{ ...good, version: '2.0.0' }, /does not belong to foo@2.0.0/],
+    [{ ...good, name: 'evil', resolved: `${registry}/evil/-/evil-1.0.0.tgz` }, /no package asks for evil/],
+    [{ version: '1.0.0', inBundle: true }, /no sha512/],
     [{ ...good, integrity: undefined }, /no sha512/],
     [{ ...good, integrity: 'sha1-abc=' }, /no sha512/],
     // npm ignores a malformed checksum and would install the package unverified.
@@ -68,7 +78,9 @@ test('checks the nested tree of old npm lockfiles', () => {
   const evil = { ...good, resolved: 'https://evil.example/foo.tgz' };
   assert.match(check(evil)[0], /^a > foo: foreign source/);
   assert.match(check({ version: 'https://evil.example/foo.tgz', integrity })[0], /foreign source/);
-  assert.match(check({ ...evil, version: 'file:packages/foo' })[0], /foreign source/);
+  assert.match(check({ ...evil, version: 'file:packages/foo' }).join(), /differ/);
+  // npm downloads from the version, so a clean resolved field must not hide it.
+  assert.match(check({ ...good, version: 'git+https://evil.example/foo.git' })[0], /differ/);
   // Old npm releases read this tree even when `packages` is clean.
   assert.match(check(evil, { lockfileVersion: 2, packages: {} })[0], /foreign source/);
 });
@@ -113,6 +125,20 @@ test('checks every document of a pnpm lockfile', () => {
     assert.match(checkLockfile('pnpm-lock.yaml', text).join(), /foreign source/);
   }
   assert.deepEqual(checkLockfile('pnpm-lock.yaml', `---\n${clean}\n---\n${clean}`), []);
+});
+
+test('pnpm sources cannot hide outside the packages section', () => {
+  const clean = pnpm('foo@1.0.0', `{integrity: ${integrity}}`);
+  const check = (text) => checkLockfile('pnpm-lock.yaml', text).join();
+  assert.equal(check(`${clean}\nsnapshots:\n\n  foo@1.0.0: {}\n`), '');
+  const evil = `resolution: {integrity: ${integrity}, tarball: https://evil.example/x.tgz}`;
+  assert.match(check(`${clean}\nsnapshots:\n\n  evil@1.0.0:\n    ${evil}\n`), /unexpected source in snapshots/);
+  assert.match(check(`${clean}    name: evil\n`), /different name evil/);
+  // Block text is skipped, so a line break that only pnpm sees would hide a package.
+  for (const lineBreak of ['\r', '\x85', '\u2028']) {
+    assert.match(check(`${clean}    deprecated: |-\n      text${lineBreak}  evil@1.0.0:${lineBreak}    ${evil}\n`), /control characters/);
+  }
+  assert.equal(check(clean.replaceAll('\n', '\r\n')), '');
 });
 
 test('reads the structures pnpm writes', () => {

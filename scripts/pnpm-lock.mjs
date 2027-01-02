@@ -65,6 +65,10 @@ function readInline(text) {
 
 /** Returns one Map per YAML document. */
 export function parsePnpmLock(text) {
+  // YAML readers end a line at some of these, which would reveal hidden keys.
+  if (/\r(?!\n)|[\0-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u2028\u2029\ufeff]/.test(text)) {
+    throw new Error('line 1: the file contains unsupported control characters');
+  }
   const lines = text.split(/\r?\n/);
   let index = 0;
 

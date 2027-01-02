@@ -27,7 +27,7 @@ export function parseSources(text = '') {
 }
 
 /** Returns why a package source is not accepted, or undefined. */
-function sourceProblem({ source, name, integrity }, allowed) {
+function sourceProblem({ source, name, version, integrity }, allowed) {
   let url;
   try {
     url = new URL(source);
@@ -43,7 +43,10 @@ function sourceProblem({ source, name, integrity }, allowed) {
   if (url.origin !== REGISTRY || url.username || url.password) return `foreign source ${source}`;
   const path = url.pathname.replace(/%2f/gi, '/');
   const file = path.startsWith(`/${name}/-/`) ? path.slice(name.length + 4) : '';
-  if (!/^[^/%\\]+\.tgz$/.test(file) || url.search) return `${source} does not belong to ${name}`;
+  // Comparing the version too keeps an older, vulnerable release from hiding behind a new number.
+  if (file !== `${name?.split('/').pop()}-${version}.tgz` || url.search) {
+    return `${source} does not belong to ${name}@${version}`;
+  }
   return hasChecksum(integrity) ? undefined : 'no sha512 checksum';
 }
 
@@ -51,6 +54,7 @@ const nameFromPath = (path) => path.slice(path.lastIndexOf('node_modules/') + 'n
 
 function npmEntryProblem(path, entry, allowed) {
   const { resolved, version, integrity } = entry;
+  const key = nameFromPath(path);
   if (resolved !== undefined && typeof resolved !== 'string') return 'unknown source';
   if (entry.link) {
     return /^[a-z][a-z0-9+.-]*:/i.test(resolved ?? '') && !isLocal(resolved) ? `foreign source ${resolved}` : undefined;
@@ -65,7 +69,31 @@ function npmEntryProblem(path, entry, allowed) {
     return entry.inBundle || hasChecksum(integrity) ? undefined : 'no sha512 checksum';
   }
   if (isLocal(resolved)) return undefined;
-  return sourceProblem({ source: resolved, name: entry.name ?? nameFromPath(path), integrity }, allowed);
+  return sourceProblem({ source: resolved, name: entry.name ?? key, version, integrity }, allowed);
+}
+
+/** Aliases that some package in the lockfile asks for, as `name npm:target`. */
+function declaredAliases(packages) {
+  const fields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+  return new Set(
+    Object.values(packages).flatMap((entry) =>
+      fields.flatMap((field) =>
+        Object.entries(entry[field] ?? {}).flatMap(([name, spec]) => {
+          const target = /^npm:(@?[^@]+)/.exec(spec)?.[1];
+          return target ? [`${name} npm:${target}`] : [];
+        }),
+      ),
+    ),
+  );
+}
+
+/** Whether a package above this one in node_modules declares bundled packages. */
+function hasBundlingParent(path, packages) {
+  for (let end = path.lastIndexOf('/node_modules/'); end > 0; end = path.lastIndexOf('/node_modules/', end - 1)) {
+    const bundled = packages[path.slice(0, end)]?.bundleDependencies;
+    if (bundled === true || bundled?.length > 0) return path.slice(0, end).includes('node_modules/');
+  }
+  return false;
 }
 
 function* npmDependencies(dependencies, parent = '') {
@@ -81,18 +109,37 @@ function checkNpm(text, allowed) {
   if (![1, 2, 3].includes(lock.lockfileVersion)) throw new Error(`lockfileVersion ${lock.lockfileVersion} is not supported`);
   if (lock.lockfileVersion > 1 && !lock.packages) throw new Error('packages is missing');
   const problems = [];
-  for (const [path, entry] of Object.entries(lock.packages ?? {})) {
-    const problem = path === '' ? undefined : npmEntryProblem(path, entry, allowed);
+  const packages = lock.packages ?? {};
+  const aliases = declaredAliases(packages);
+  for (const [path, entry] of Object.entries(packages)) {
+    if (path === '') continue;
+    const name = nameFromPath(path);
+    // Otherwise the entry itself could rename any package to a foreign one.
+    const isUndeclared =
+      path.includes('node_modules/') && !entry.link && entry.name !== undefined && entry.name !== name &&
+      !aliases.has(`${name} npm:${entry.name}`);
+    const problem = isUndeclared
+      ? `no package asks for ${entry.name} under this name`
+      : npmEntryProblem(path, { ...entry, inBundle: entry.inBundle && hasBundlingParent(path, packages) }, allowed);
     if (problem) problems.push(`${path}: ${problem}`);
   }
   // Version 1 has only this tree. Version 2 repeats it for old npm releases.
   for (const [path, name, { version, resolved, integrity, bundled }] of npmDependencies(lock.dependencies ?? {})) {
-    const source = resolved ?? version ?? '';
     if (isLocal(version ?? '') && (resolved === undefined || isLocal(resolved))) continue;
     const alias = /^npm:(@?[^@]+)@(.+)$/.exec(version);
-    const entry = { name: alias?.[1] ?? name, version: alias?.[2] ?? version, integrity, inBundle: bundled };
-    if (resolved !== undefined || !VERSION.test(entry.version)) entry.resolved = source;
-    const problem = npmEntryProblem(`node_modules/${name}`, entry, allowed);
+    const entry = { name: alias?.[1] ?? name, version: alias?.[2] ?? version, integrity };
+    // Only a nested package can be part of another one's archive.
+    entry.inBundle = bundled && path !== name;
+    entry.resolved = resolved;
+    let problem;
+    if (!VERSION.test(entry.version ?? '')) {
+      // For git and URL packages, npm downloads from the version field.
+      problem = resolved === undefined || resolved === version
+        ? sourceProblem({ source: version, name, version, integrity }, allowed)
+        : `version ${version} and resolved ${resolved} differ`;
+    } else {
+      problem = npmEntryProblem(`node_modules/${name}`, entry, allowed);
+    }
     if (problem) problems.push(`${path}: ${problem}`);
   }
   return problems;
@@ -104,13 +151,16 @@ function pnpmEntryProblem(key, entry, allowed) {
   const [type, tarball, integrity] = ['type', 'tarball', 'integrity'].map((field) => resolution.get(field));
   // Version 6 starts registry packages with a slash and appends peers in parentheses.
   const [, name, version] = /^\/?(@[^@/]+\/[^@/]+|[^@/]+)@([^(]+)/.exec(key) ?? [];
+  for (const [field, expected] of [['name', name], ['version', version]]) {
+    if (VERSION.test(version ?? '') && ![undefined, expected].includes(entry.get(field))) return `different ${field} ${entry.get(field)}`;
+  }
   if (type === 'directory') return undefined;
   if (type === 'git') {
     return sourceProblem({ source: `git+${resolution.get('repo')}#${resolution.get('commit')}` }, allowed);
   }
   if (type !== undefined) return `unknown source type ${type}`;
   if (tarball !== undefined) {
-    return isLocal(tarball) ? undefined : sourceProblem({ source: tarball, name, integrity }, allowed);
+    return isLocal(tarball) ? undefined : sourceProblem({ source: tarball, name, version, integrity }, allowed);
   }
   if (!VERSION.test(version ?? '')) return 'unknown source';
   return hasChecksum(integrity) ? undefined : 'no sha512 checksum';
@@ -124,10 +174,17 @@ function checkPnpm(text, allowed) {
     if (!['6.0', '6.1', '9.0'].includes(version)) throw new Error(`lockfileVersion ${version} is not supported`);
     const packages = document.get('packages') ?? new Map();
     if (!(packages instanceof Map)) throw new Error('packages is not a mapping');
-    return [...packages].flatMap(([key, entry]) => {
+    const problems = [...packages].flatMap(([key, entry]) => {
       const problem = pnpmEntryProblem(key, entry, allowed);
       return problem ? [`${key}: ${problem}`] : [];
     });
+    // pnpm merges both sections, so a source placed here would be used as well.
+    for (const [key, entry] of document.get('snapshots') ?? []) {
+      if (entry instanceof Map && ['resolution', 'name', 'version'].some((field) => entry.has(field))) {
+        problems.push(`${key}: unexpected source in snapshots`);
+      }
+    }
+    return problems;
   });
 }
 
