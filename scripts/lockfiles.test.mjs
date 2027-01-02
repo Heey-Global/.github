@@ -33,6 +33,7 @@ test('accepts the package sources npm writes', () => {
     [{ name: 'foo', version: '1.0.0' }, 'packages/foo'],
     [{ version: '1.0.0', inBundle: true }, 'node_modules/a/node_modules/foo'],
     [{ version: '1.0.0', resolved: 'file:vendor/foo.tgz' }],
+    [{ name: 'other', version: '1.0.0', resolved: 'file:vendor/foo.tgz' }],
   ];
   for (const [entry, path] of entries) assert.deepEqual(npmProblems(entry, path), [], JSON.stringify(entry));
 });
@@ -195,7 +196,7 @@ test('reads the structures pnpm writes', () => {
 test('rejects YAML that pnpm would read differently or does not write', () => {
   const lines = [
     'a: &x 1', 'a: *x', 'a: !!str b', '<<: {a: b}', '? a', '? a\nb: c', '? {a: b}\n: c', '? a\n  : b', 'a: b # comment', '# comment', 'a: b\n  c', 'a: 1\na: 2', "a: 'x", 'a: {b: c',
-    'a: {b: 1, b: 2}', 'a: {b}', 'a: {b, c: d}', 'a: {b[, c: d}', '--- a: b', '... a: b', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
+    'a: {b: 1, b: 2}', 'a: {b}', 'a: {b, c: d}', 'a: {b[, c: d}', '--- a: b', '... a: b', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', 'version: |-\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
   ];
   for (const text of lines) assert.throws(() => parsePnpmLock(text), /^Error: line \d+/, text);
 });
@@ -225,7 +226,14 @@ test('additional sources allow one path only and still need a checksum', () => {
   // An alias from `overrides` is not recorded in the lockfile.
   const override = { ...good, name: 'baz', resolved: `${registry}/baz/-/baz-1.0.0.tgz` };
   assert.match(npmProblems(override)[0], /asks for baz/);
-  assert.deepEqual(npmProblems(override, undefined, parseSources(`${registry}/baz/`)), []);
+  const baz = parseSources(`${registry}/baz/`);
+  assert.deepEqual(npmProblems(override, undefined, baz), []);
+  assert.deepEqual(npmProblems({ version: '1.0.0', name: 'baz', integrity }, undefined, baz), []);
+  // Allowing the alias must not turn off the name and version comparison.
+  assert.match(npmProblems({ ...override, name: undefined }, undefined, baz)[0], /does not belong to foo/);
+  assert.match(npmProblems({ ...override, version: '9.9.9' }, undefined, baz)[0], /does not belong to baz@9.9.9/);
+  // A branch can have a commit-like name; its content changes.
+  assert.match(problems(`https://codeload.github.com/org/repo/tar.gz/refs/heads/${commit}`, { integrity: undefined })[0], /no sha512/);
   assert.match(problems('git+ssh://git@github.com/org/foo.git#main')[0], /no fixed commit/);
   for (const line of ['https://example.com/', 'https://example.com/org', 'http://example.com/org/', 'example.com/org/']) {
     assert.throws(() => parseSources(line), /lockfile-sources/, line);
@@ -258,11 +266,11 @@ test('finds committed lockfiles in every folder and does not follow links', () =
 test('untrusted text stays inside its annotation', () => {
   const lines = formatResults([
     { path: 'a,b:\n::error::x/yarn.lock', problems: ['x\r\n::add-mask::y %0A'] },
-    { path: 'c\n::error::x', problems: [] },
+    { path: 'c\n::error::x ##[stop-commands]y', problems: [] },
     { path: 'd', problems: Array(25).fill('p') },
   ]);
   assert.equal(lines[0], '::error file=a%2Cb%3A%0A%3A%3Aerror%3A%3Ax/yarn.lock::x%0D%0A::add-mask::y %250A');
-  assert.ok(lines.every((line) => !/[\r\n]/.test(line)));
+  assert.ok(lines.every((line) => !/[\r\n]|##\[/.test(line)));
   assert.equal(lines.at(-1), '::error file=d::5 more problems');
   assert.deepEqual(formatResults([]), ['No lockfiles found.']);
 });

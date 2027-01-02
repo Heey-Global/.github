@@ -40,12 +40,12 @@ function sourceProblem({ source, name, version, integrity }, allowed) {
   } catch {
     return `unknown source ${source}`;
   }
-  if (isAllowed(source, allowed)) {
+  if (url.origin !== REGISTRY && isAllowed(source, allowed)) {
     if (url.protocol.startsWith('git+')) {
       return /^#[0-9a-f]{40}$/.test(url.hash) ? undefined : `no fixed commit for ${source}`;
     }
     // pnpm writes no checksum for GitHub archives; the commit fixes their content.
-    if (url.host === 'codeload.github.com' && /\/[0-9a-f]{40}$/.test(url.pathname)) return undefined;
+    if (url.host === 'codeload.github.com' && /^\/[^/]+\/[^/]+\/tar\.gz\/[0-9a-f]{40}$/.test(url.pathname)) return undefined;
     return hasChecksum(integrity) ? undefined : 'no sha512 checksum';
   }
   if (url.origin !== REGISTRY || url.username || url.password) return `foreign source ${source}`;
@@ -128,7 +128,8 @@ function checkNpm(text, allowed) {
   // an entry in lockfile-sources. An edit that also adds a matching request to
   // another entry is not detected.
   const aliasProblem = (name, target, source) =>
-    target === undefined || target === name || aliases.has(`${name} npm:${target}`) || isAllowed(source, allowed)
+    target === undefined || target === name || aliases.has(`${name} npm:${target}`) || isLocal(source ?? '') ||
+    isAllowed(source, allowed) || allowed.includes(`${REGISTRY}/${target}/`)
       ? undefined
       : `no package in the lockfile asks for ${target} under this name; if package.json does, add ${REGISTRY}/${target}/ to lockfile-sources`;
   for (const [path, entry] of Object.entries(packages)) {
@@ -271,12 +272,14 @@ export function formatResults(results) {
   const escape = (text) => text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
   const property = (text) => escape(text).replaceAll(':', '%3A').replaceAll(',', '%2C');
   if (results.length === 0) return ['No lockfiles found.'];
-  return results.flatMap(({ path, problems }) => {
+  const lines = results.flatMap(({ path, problems }) => {
     if (problems.length === 0) return [`Checked ${JSON.stringify(path)}`];
     const shown = problems.slice(0, MAX_ANNOTATIONS);
     if (problems.length > shown.length) shown.push(`${problems.length - shown.length} more problems`);
     return shown.map((problem) => `::error file=${property(path)}::${escape(problem.slice(0, 500))}`);
   });
+  // The runner also accepts `##[command]` in the middle of a line.
+  return lines.map((line) => line.replaceAll('##[', '# #['));
 }
 
 if (import.meta.main) {

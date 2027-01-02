@@ -117,7 +117,8 @@ export function parsePnpmLock(text) {
       const rest = key.rest.slice(2);
       index += 1;
       if (/^[|>][+-]?$/.test(rest)) {
-        // Block text, used for deprecation messages.
+        // The text is returned undecoded, so no field that matters may use it.
+        if (key.value !== 'deprecated') throw new Error('unsupported block text');
         const start = index;
         while (index < lines.length && (/^ *$/.test(lines[index]) || indentation(lines[index]) > indent)) index += 1;
         setKey(value, key.value, lines.slice(start, index).join('\n'));
