@@ -49,7 +49,7 @@ test('reports manipulated npm packages', () => {
     [{ ...good, resolved: `${registry}/foo/-/../../evil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
     [{ ...good, resolved: `${registry}/foo/-/..%2f..%2fevil/-/evil-1.0.0.tgz` }, /does not belong to foo/],
     [{ ...good, version: '2.0.0' }, /does not belong to foo@2.0.0/],
-    [{ ...good, name: 'evil', resolved: `${registry}/evil/-/evil-1.0.0.tgz` }, /no package asks for evil/],
+    [{ ...good, name: 'evil', resolved: `${registry}/evil/-/evil-1.0.0.tgz` }, /asks for evil under this name/],
     [{ version: '1.0.0', inBundle: true }, /no sha512/],
     [{ ...good, integrity: undefined }, /no sha512/],
     [{ ...good, integrity: 'sha1-abc=' }, /no sha512/],
@@ -70,11 +70,12 @@ test('reports manipulated npm packages', () => {
 
 test('checks the nested tree of old npm lockfiles', () => {
   const check = (entry, lock = { lockfileVersion: 1 }) =>
-    checkLockfile('npm-shrinkwrap.json', JSON.stringify({ ...lock, dependencies: { a: { ...good, resolved: `${registry}/a/-/a-1.0.0.tgz`, dependencies: { foo: entry } } } }));
+    checkLockfile('npm-shrinkwrap.json', JSON.stringify({ ...lock, dependencies: { a: { ...good, resolved: `${registry}/a/-/a-1.0.0.tgz`, requires: { foo: 'npm:bar@^1.0.0' }, dependencies: { foo: entry } } } }));
   assert.deepEqual(check(good), []);
   assert.deepEqual(check({ version: 'file:packages/foo' }), []);
   assert.deepEqual(check({ version: '1.0.0', bundled: true }), []);
   assert.deepEqual(check({ ...good, version: 'npm:bar@1.0.0', resolved: `${registry}/bar/-/bar-1.0.0.tgz` }), []);
+  assert.match(check({ ...good, version: 'npm:evil@1.0.0', resolved: `${registry}/evil/-/evil-1.0.0.tgz` })[0], /asks for evil/);
   const evil = { ...good, resolved: 'https://evil.example/foo.tgz' };
   assert.match(check(evil)[0], /^a > foo: foreign source/);
   assert.match(check({ version: 'https://evil.example/foo.tgz', integrity })[0], /foreign source/);
@@ -105,6 +106,7 @@ test('reports manipulated pnpm packages', () => {
   const entries = [
     ['foo@1.0.0', `{integrity: ${integrity}, tarball: https://evil.example/foo.tgz}`, /foreign source/],
     ['foo@1.0.0', `{integrity: ${integrity}, tarball: ${registry}/evil/-/evil-1.0.0.tgz}`, /does not belong to foo/],
+    ['foo@1.0.0', `{x, tarball: https://evil.example/foo.tgz, integrity: ${integrity}}`, /cannot be checked/],
     ['foo@1.0.0', `{tarball: ${registry}/foo/-/foo-1.0.0.tgz}`, /no sha512/],
     ['foo@1.0.0', '{integrity: sha1-abc=}', /no sha512/],
     ['foo@https://evil.example/foo.tgz', `{integrity: ${integrity}}`, /unknown source/],
@@ -160,7 +162,7 @@ test('reads the structures pnpm writes', () => {
 test('rejects YAML that pnpm would read differently or does not write', () => {
   const lines = [
     'a: &x 1', 'a: *x', 'a: !!str b', '<<: {a: b}', '? a', 'a: b # comment', '# comment', 'a: b\n  c', 'a: 1\na: 2', "a: 'x", 'a: {b: c',
-    'a: {b: 1, b: 2}', 'a: {b}', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
+    'a: {b: 1, b: 2}', 'a: {b}', 'a: {b, c: d}', 'a: {b[, c: d}', '--- a: b', '... a: b', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
   ];
   for (const text of lines) assert.throws(() => parsePnpmLock(text), /^Error: line \d+/, text);
 });
@@ -185,6 +187,12 @@ test('additional sources allow one path only and still need a checksum', () => {
   assert.match(problems('https://codeload.github.com/org/repo/../../evil/repo/tar.gz/abc')[0], /foreign source/);
   assert.match(problems('https://codeload.github.com/org/repo/..%2f..%2fevil/abc')[0], /foreign source/);
   assert.deepEqual(problems(`git+ssh://git@github.com/org/foo.git#${'a'.repeat(40)}`, { integrity: undefined }), []);
+  const commit = 'a'.repeat(40);
+  assert.deepEqual(problems(`https://codeload.github.com/org/repo/tar.gz/${commit}`, { integrity: undefined }), []);
+  // An alias from `overrides` is not recorded in the lockfile.
+  const override = { ...good, name: 'baz', resolved: `${registry}/baz/-/baz-1.0.0.tgz` };
+  assert.match(npmProblems(override)[0], /asks for baz/);
+  assert.deepEqual(npmProblems(override, undefined, parseSources(`${registry}/baz/`)), []);
   assert.match(problems('git+ssh://git@github.com/org/foo.git#main')[0], /no fixed commit/);
   for (const line of ['https://example.com/', 'https://example.com/org', 'http://example.com/org/', 'example.com/org/']) {
     assert.throws(() => parseSources(line), /lockfile-sources/, line);

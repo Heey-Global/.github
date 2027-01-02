@@ -26,6 +26,12 @@ export function parseSources(text = '') {
   });
 }
 
+// href is normalized, so `..` cannot leave an allowed prefix.
+const isAllowed = (source, allowed) =>
+  URL.canParse(source) &&
+  allowed.some((prefix) => new URL(source).href.startsWith(prefix)) &&
+  !/%2f|%5c/i.test(new URL(source).pathname);
+
 /** Returns why a package source is not accepted, or undefined. */
 function sourceProblem({ source, name, version, integrity }, allowed) {
   let url;
@@ -34,10 +40,12 @@ function sourceProblem({ source, name, version, integrity }, allowed) {
   } catch {
     return `unknown source ${source}`;
   }
-  const isGit = url.protocol.startsWith('git+');
-  // href is normalized, so `..` cannot leave an allowed prefix.
-  if (allowed.some((prefix) => url.href.startsWith(prefix)) && !/%2f|%5c/i.test(url.pathname)) {
-    if (isGit) return /^#[0-9a-f]{40}$/.test(url.hash) ? undefined : `no fixed commit for ${source}`;
+  if (isAllowed(source, allowed)) {
+    if (url.protocol.startsWith('git+')) {
+      return /^#[0-9a-f]{40}$/.test(url.hash) ? undefined : `no fixed commit for ${source}`;
+    }
+    // pnpm writes no checksum for GitHub archives; the commit fixes their content.
+    if (url.host === 'codeload.github.com' && /\/[0-9a-f]{40}$/.test(url.pathname)) return undefined;
     return hasChecksum(integrity) ? undefined : 'no sha512 checksum';
   }
   if (url.origin !== REGISTRY || url.username || url.password) return `foreign source ${source}`;
@@ -72,11 +80,12 @@ function npmEntryProblem(path, entry, allowed) {
   return sourceProblem({ source: resolved, name: entry.name ?? key, version, integrity }, allowed);
 }
 
+const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+
 /** Aliases that some package in the lockfile asks for, as `name npm:target`. */
-function declaredAliases(packages) {
-  const fields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+function declaredAliases(entries, fields = DEPENDENCY_FIELDS) {
   return new Set(
-    Object.values(packages).flatMap((entry) =>
+    entries.flatMap((entry) =>
       fields.flatMap((field) =>
         Object.entries(entry[field] ?? {}).flatMap(([name, spec]) => {
           const target = /^npm:(@?[^@]+)/.exec(spec)?.[1];
@@ -110,21 +119,27 @@ function checkNpm(text, allowed) {
   if (lock.lockfileVersion > 1 && !lock.packages) throw new Error('packages is missing');
   const problems = [];
   const packages = lock.packages ?? {};
-  const aliases = declaredAliases(packages);
+  const tree = [...npmDependencies(lock.dependencies ?? {})];
+  const aliases = declaredAliases(Object.values(packages)).union(
+    declaredAliases(tree.map(([, , entry]) => entry), ['requires']),
+  );
+  // Otherwise an entry could rename any package to a foreign one. Aliases from
+  // `overrides` are not in the lockfile and need an entry in lockfile-sources.
+  const aliasProblem = (name, target, source) =>
+    target === undefined || target === name || aliases.has(`${name} npm:${target}`) || isAllowed(source, allowed)
+      ? undefined
+      : `no package in the lockfile asks for ${target} under this name`;
   for (const [path, entry] of Object.entries(packages)) {
     if (path === '') continue;
     const name = nameFromPath(path);
-    // Otherwise the entry itself could rename any package to a foreign one.
-    const isUndeclared =
-      path.includes('node_modules/') && !entry.link && entry.name !== undefined && entry.name !== name &&
-      !aliases.has(`${name} npm:${entry.name}`);
-    const problem = isUndeclared
-      ? `no package asks for ${entry.name} under this name`
-      : npmEntryProblem(path, { ...entry, inBundle: entry.inBundle && hasBundlingParent(path, packages) }, allowed);
+    const isInstalled = path.includes('node_modules/') && !entry.link;
+    const problem =
+      (isInstalled ? aliasProblem(name, entry.name, entry.resolved) : undefined) ??
+      npmEntryProblem(path, { ...entry, inBundle: entry.inBundle && hasBundlingParent(path, packages) }, allowed);
     if (problem) problems.push(`${path}: ${problem}`);
   }
   // Version 1 has only this tree. Version 2 repeats it for old npm releases.
-  for (const [path, name, { version, resolved, integrity, bundled }] of npmDependencies(lock.dependencies ?? {})) {
+  for (const [path, name, { version, resolved, integrity, bundled }] of tree) {
     if (isLocal(version ?? '') && (resolved === undefined || isLocal(resolved))) continue;
     const alias = /^npm:(@?[^@]+)@(.+)$/.exec(version);
     const entry = { name: alias?.[1] ?? name, version: alias?.[2] ?? version, integrity };
@@ -138,7 +153,7 @@ function checkNpm(text, allowed) {
         ? sourceProblem({ source: version, name, version, integrity }, allowed)
         : `version ${version} and resolved ${resolved} differ`;
     } else {
-      problem = npmEntryProblem(`node_modules/${name}`, entry, allowed);
+      problem = aliasProblem(name, alias?.[1], resolved) ?? npmEntryProblem(`node_modules/${name}`, entry, allowed);
     }
     if (problem) problems.push(`${path}: ${problem}`);
   }

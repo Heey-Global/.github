@@ -40,7 +40,8 @@ function readFlow(text) {
   let rest = text.slice(1).trimStart();
   while (rest[0] !== close) {
     if (isMap) {
-      const key = readScalar(rest, /:( |$)/);
+      // A comma ends the key here: `{x, tarball: y}` has two entries.
+      const key = readScalar(rest, /:( |$)|[,{}[\]]/);
       if (!/^: +\S/.test(key.rest)) throw new Error('unsupported mapping');
       const item = readFlow(key.rest.slice(1).trimStart());
       setKey(value, key.value, item.value);
@@ -85,6 +86,7 @@ export function parsePnpmLock(text) {
       const line = lines[index];
       if (line === undefined || line === '---' || indentation(line) < indent) return value;
       if (indentation(line) > indent) throw new Error('unexpected indentation');
+      if (/^(---|\.\.\.)/.test(line)) throw new Error('unsupported document marker');
       const content = line.slice(indent);
       if (isList) {
         // A list may have its parent's indentation; the parent's next key ends it.
@@ -107,7 +109,7 @@ export function parsePnpmLock(text) {
       if (/^[|>][+-]?$/.test(rest)) {
         // Block text, used for deprecation messages.
         const start = index;
-        while (index < lines.length && (lines[index].trim() === '' || indentation(lines[index]) > indent)) index += 1;
+        while (index < lines.length && (/^ *$/.test(lines[index]) || indentation(lines[index]) > indent)) index += 1;
         setKey(value, key.value, lines.slice(start, index).join('\n'));
       } else if (rest !== '') {
         setKey(value, key.value, readInline(rest));
