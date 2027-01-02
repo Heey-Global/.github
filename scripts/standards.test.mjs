@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { coversTag, createChecks, formatReport, releasePleaseProblems, runChecks } from './drift.mjs';
 import { createRequest } from './github.mjs';
 import { parseReleases, setTitles } from './release-result.mjs';
 import { parseLabels } from './labels.mjs';
-import { nextVersion } from './next-version.mjs';
 import { isBreaking, isValidTitle, labelBreaking } from './pr-standards.mjs';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
@@ -284,13 +285,6 @@ test('single packages use plain tags, also across several configs', () => {
   assert.equal(releasePleaseProblems([{ packages: { '.': {} } }]).length, 1);
 });
 
-test('increments versions numerically', () => {
-  assert.equal(nextVersion([''], 'patch'), 'v1.0.0');
-  assert.equal(nextVersion(['v1.9.0', 'v1.10.3', 'v1', 'v2.0.0-rc.1'], 'patch'), 'v1.10.4');
-  assert.equal(nextVersion(['v1.10.3'], 'minor'), 'v1.11.0');
-  assert.equal(nextVersion(['v1.10.3'], 'major'), 'v2.0.0');
-});
-
 test('the Renovate preset uses labels that exist in labels.yml', () => {
   const preset = JSON.parse(read('default.json'));
   assert.deepEqual(preset.addLabels, ['dependencies']);
@@ -413,6 +407,49 @@ test('the release workflow never loses or repeats a release', () => {
   assert.match(pullRequest, /token: \$\{\{ steps\.app\.outputs\.token \}\}/);
   assert.match(pullRequest, /skip-github-release: true/);
   assert.match(pullRequest, /continue-on-error: .*released == 'true'/);
+});
+
+test('only changes to the package itself lead to a release', () => {
+  const step = read('.github/workflows/release.yml').split('id: package\n        run: |\n')[1].split('\n\n')[0];
+  const directory = mkdtempSync(join(tmpdir(), 'release-'));
+  const git = (...args) =>
+    execFileSync('git', ['-C', directory, '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', ...args]);
+  const change = (...files) => {
+    for (const file of files) {
+      mkdirSync(dirname(join(directory, file)), { recursive: true });
+      writeFileSync(join(directory, file), `${Math.random()}`);
+    }
+    git('add', '.');
+    git('commit', '-qm', 'x');
+    const output = join(directory, '.git/output');
+    writeFileSync(output, '');
+    execFileSync('bash', ['-c', step], { cwd: directory, env: { ...process.env, GITHUB_OUTPUT: output } });
+    return readFileSync(output, 'utf8').trim();
+  };
+  try {
+    git('init', '-q');
+    git('commit', '-qm', 'x', '--allow-empty');
+    git('tag', 'v1.2.0');
+    assert.equal(change('default.json', 'labels.yml', 'scripts/standards.test.mjs', '.github/workflows/release.yml'), 'changed=false');
+    assert.equal(change('scripts/drift.mjs'), 'changed=true');
+    // The merged release pull request must still run, because its tag is missing.
+    assert.equal(change('CHANGELOG.md'), 'changed=true');
+    git('tag', 'v1.3.0');
+    assert.equal(change('default.json'), 'changed=false');
+    assert.equal(change('.github/workflows/standards.yml'), 'changed=true');
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('this package follows its own release standard', () => {
+  const config = JSON.parse(read('release-please-config.json'));
+  assert.deepEqual(releasePleaseProblems([config]), []);
+  // Release Please would otherwise start again at 1.0.0.
+  assert.match(JSON.parse(read('.release-please-manifest.json'))['.'], /^\d+\.\d+\.\d+$/);
+  const grants = (text) => [...text.matchAll(/^ +(?:contents|issues|pull-requests): write$/gm)].map(([line]) => line.trim());
+  const body = read('.github/workflows/release-please.yml').split('\non:\n')[1];
+  assert.deepEqual(grants(read('.github/workflows/release.yml')), grants(body));
 });
 
 test('the documented release caller grants every permission', () => {

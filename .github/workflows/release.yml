@@ -1,0 +1,54 @@
+name: Release
+
+# Publishes the shared standards package. After a change to it, the release app
+# opens a release pull request; merging that one creates the release. Projects
+# pin the commit of a release, and Renovate proposes the next one to them.
+#
+# The pull request titles decide the version:
+#   feat!: a caller must change its workflow file (inputs, permissions, events)
+#   feat:  new checks or behavior
+#   fix:   fixes
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  changes:
+    name: changes
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      package: ${{ steps.package.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Projects read default.json and labels.yml from main, so a change to them
+      # needs no release. Release Please can exclude folders only, not files.
+      - name: Look for package changes since the last release
+        id: package
+        run: |
+          set -euo pipefail
+          tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*')"
+          files="$(git diff --name-only "$tag" HEAD -- .github/workflows scripts \
+            ':!.github/workflows/ci-checks.yml' ':!.github/workflows/release.yml' ':!scripts/*.test.mjs')"
+          echo "Changed since $tag: ${files:-nothing}"
+          echo "changed=$([ -n "$files" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: changes
+    if: needs.changes.outputs.package == 'true'
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: ./.github/workflows/release-please.yml
+    secrets:
+      RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
