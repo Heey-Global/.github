@@ -112,6 +112,7 @@ test('reports manipulated pnpm packages', () => {
     ['foo@1.0.0', '{integrity: sha1-abc=}', /no sha512/],
     ['foo@https://evil.example/foo.tgz', `{integrity: ${integrity}}`, /unknown source/],
     ['foo@1.0.0', `{commit: ${'a'.repeat(40)}, repo: https://github.com/evil/foo.git, type: git}`, /foreign source/],
+    ['foo@1.0.0', `{type: directory, tarball: https://evil.example/foo.tgz, integrity: ${integrity}}`, /unknown source type/],
     ['foo@1.0.0', '{type: binary, url: https://evil.example/foo}', /unknown source type binary/],
   ];
   for (const [key, resolution, expected] of entries) {
@@ -164,6 +165,14 @@ test('reads keys that pnpm splits over two lines', () => {
   const [compact] = parsePnpmLock('a:\n  ? b\n  : c: d\n    e:\n      f: g\n  h: i\n');
   assert.deepEqual([...compact.get('a').keys()], ['b', 'h']);
   assert.equal(compact.get('a').get('b').get('e').get('f'), 'g');
+});
+
+test('other Unicode spaces stay part of a pnpm key or value', () => {
+  for (const space of ['\u00a0', '\u2003', '\u3000']) {
+    const [lock] = parsePnpmLock(`a: {b${space}: c, d: e${space}}\nf${space}: g${space}\n`);
+    assert.deepEqual([...lock.get('a')], [[`b${space}`, 'c'], ['d', `e${space}`]]);
+    assert.equal(lock.get(`f${space}`), `g${space}`);
+  }
 });
 
 test('pnpm sources cannot hide outside the packages section', () => {

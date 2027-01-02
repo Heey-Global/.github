@@ -5,6 +5,9 @@
 const STARTS_MAPPING = /^(?:'(?:[^']|'')*'|[^'"{[][^:]*):( |$)/;
 const PLAIN = /^[^\s'"#&*!|>{}[\]%@`,?-][^\t]*$|^-[^\s][^\t]*$/;
 
+// Only ASCII spaces separate YAML tokens. trim() would also remove others, such
+// as U+00A0, and turn a key that pnpm ignores into one that matters here.
+
 /** Reads one quoted or plain scalar at the start of `text`; `stop` ends a plain one. */
 function readScalar(text, stop) {
   if (text[0] === "'") {
@@ -19,7 +22,7 @@ function readScalar(text, stop) {
     return { value: JSON.parse(match[0]), rest: text.slice(match[0].length) };
   }
   const end = text.search(stop);
-  const value = (end < 0 ? text : text.slice(0, end)).trimEnd();
+  const value = (end < 0 ? text : text.slice(0, end)).replace(/ +$/, '');
   if (!PLAIN.test(value) || value.includes(' #') || /:( |$)/.test(value)) {
     throw new Error('unsupported value');
   }
@@ -38,13 +41,13 @@ function readFlow(text) {
   if (!isMap && text[0] !== '[') return readScalar(text, /[,}\]]/);
   const close = isMap ? '}' : ']';
   const value = isMap ? new Map() : [];
-  let rest = text.slice(1).trimStart();
+  let rest = text.slice(1).replace(/^ +/, '');
   while (rest[0] !== close) {
     if (isMap) {
       // A comma ends the key here: `{x, tarball: y}` has two entries.
       const key = readScalar(rest, /:( |$)|[,{}[\]]/);
       if (!/^: +\S/.test(key.rest)) throw new Error('unsupported mapping');
-      const item = readFlow(key.rest.slice(1).trimStart());
+      const item = readFlow(key.rest.slice(1).replace(/^ +/, ''));
       setKey(value, key.value, item.value);
       rest = item.rest;
     } else {
@@ -52,8 +55,8 @@ function readFlow(text) {
       value.push(item.value);
       rest = item.rest;
     }
-    rest = rest.trimStart();
-    if (rest[0] === ',') rest = rest.slice(1).trimStart();
+    rest = rest.replace(/^ +/, '');
+    if (rest[0] === ',') rest = rest.slice(1).replace(/^ +/, '');
     else if (rest[0] !== close) throw new Error('unsupported list or mapping');
   }
   return { value, rest: rest.slice(1) };

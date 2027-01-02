@@ -175,7 +175,7 @@ function pnpmEntryProblem(key, entry, allowed) {
   for (const [field, expected] of [['name', name], ['version', version]]) {
     if (VERSION.test(version ?? '') && ![undefined, expected].includes(entry.get(field))) return `different ${field} ${entry.get(field)}`;
   }
-  if (type === 'directory') return undefined;
+  if (type === 'directory' && tarball === undefined) return undefined;
   if (type === 'git') {
     const repo = String(resolution.get('repo')).replace(/^([^/@]+@[^/:]+):(?!\/)/, 'ssh://$1/').replace(/^(?!git\+)/, 'git+');
     return sourceProblem({ source: `${repo}#${resolution.get('commit')}` }, allowed);
