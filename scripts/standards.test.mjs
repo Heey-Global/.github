@@ -10,6 +10,9 @@ import { parseReleases, setTitles } from './release-result.mjs';
 import { parseLabels } from './labels.mjs';
 import { isBreaking, isValidTitle, labelBreaking } from './pr-standards.mjs';
 
+// Inside a Git hook these would point the temporary repositories at this one.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const labels = parseLabels(read('labels.yml'));
 

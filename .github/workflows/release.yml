@@ -19,6 +19,7 @@ permissions: {}
 jobs:
   changes:
     name: changes
+    if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -44,7 +45,9 @@ jobs:
 
   release:
     needs: changes
-    if: needs.changes.outputs.package == 'true'
+    # A manual run always updates the pull request and catches up on a missing
+    # release, for example after a package change was reverted.
+    if: needs.changes.outputs.package == 'true' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
       issues: write

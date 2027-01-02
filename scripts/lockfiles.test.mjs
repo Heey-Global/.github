@@ -7,6 +7,9 @@ import { test } from 'node:test';
 import { checkLockfile, checkRepository, formatResults, FORMATS, parseSources } from './lockfiles.mjs';
 import { parsePnpmLock } from './pnpm-lock.mjs';
 
+// Inside a Git hook these would point the temporary repositories at this one.
+for (const name of Object.keys(process.env)) if (name.startsWith('GIT_')) delete process.env[name];
+
 const integrity = `sha512-${'a'.repeat(86)}==`;
 const registry = 'https://registry.npmjs.org';
 const good = { version: '1.0.0', resolved: `${registry}/foo/-/foo-1.0.0.tgz`, integrity };
