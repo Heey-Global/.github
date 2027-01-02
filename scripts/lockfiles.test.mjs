@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -161,6 +161,9 @@ test('reads keys that pnpm splits over two lines', () => {
   const [lock] = parsePnpmLock('a:\n  ? b(c@1.0.0)\n  :\n    d: e\n  ? f\n  : {}\n');
   assert.equal(lock.get('a').get('b(c@1.0.0)').get('d'), 'e');
   assert.equal(lock.get('a').get('f').size, 0);
+  const [compact] = parsePnpmLock('a:\n  ? b\n  : c: d\n    e:\n      f: g\n  h: i\n');
+  assert.deepEqual([...compact.get('a').keys()], ['b', 'h']);
+  assert.equal(compact.get('a').get('b').get('e').get('f'), 'g');
 });
 
 test('pnpm sources cannot hide outside the packages section', () => {
@@ -258,6 +261,25 @@ test('finds committed lockfiles in every folder and does not follow links', () =
     assert.match(results['apps/wéb app/package-lock.json'][0], /foreign source/);
     assert.deepEqual(results['package-lock.json'], []);
     assert.match(results['pnpm-lock.yaml'][0], /not a regular file/);
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('only a reasoned exception turns errors into warnings', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'lockfiles-'));
+  const run = (env) => {
+    const script = new URL('lockfiles.mjs', import.meta.url).pathname;
+    const { status, stdout } = spawnSync(process.execPath, [script, directory], { env: { ...process.env, ...env }, encoding: 'utf8' });
+    return [status, stdout.split(' ')[0]];
+  };
+  try {
+    execFileSync('git', ['init', '-q', directory]);
+    writeFileSync(join(directory, 'yarn.lock'), '');
+    execFileSync('git', ['-C', directory, 'add', '.']);
+    assert.deepEqual(run({}), [1, '::error']);
+    assert.deepEqual(run({ EXCEPTIONS: 'lockfiles:' }), [1, '::error']);
+    assert.deepEqual(run({ EXCEPTIONS: 'latest: x\nlockfiles: uses Yarn' }), [0, '::warning']);
   } finally {
     rmSync(directory, { recursive: true });
   }

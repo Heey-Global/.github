@@ -45,7 +45,9 @@ on:
         type: string
         default: ''
       exceptions:
-        description: 'Accepted deviations, one `check: reason` per line'
+        description: >-
+          Accepted deviations, one `check: reason` per line. `lockfiles` turns
+          the errors of that check into warnings.
         type: string
         default: ''
       lockfile-sources:
@@ -134,6 +136,7 @@ jobs:
       - run: node standards/scripts/lockfiles.mjs project
         env:
           LOCKFILE_SOURCES: ${{ inputs.lockfile-sources }}
+          EXCEPTIONS: ${{ inputs.exceptions }}
 
   labels:
     name: labels

@@ -226,6 +226,9 @@ test('exceptions need a known check and a reason', async () => {
   assert.equal(accepted.status['tag-protection'], 'exception');
   assert.match(formatReport(accepted.results), /Reason: planned/);
   assert.match(accepted.results.find((r) => r.check === 'labels').detail, /no longer needed/);
+  // Read by the pull request check, so the drift report must not call it invalid.
+  const shared = await check(changes, { exceptions: 'lockfiles: uses Yarn' });
+  assert.ok(!shared.results.some((r) => r.check === 'exceptions'));
   const invalid = await check(changes, { exceptions: 'tag-protection:\ntypo: reason' });
   assert.equal(invalid.status['tag-protection'], 'drift');
   assert.equal(invalid.results.filter((r) => r.check === 'exceptions').length, 2);

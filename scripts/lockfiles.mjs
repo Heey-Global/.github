@@ -3,6 +3,7 @@
 // The content is untrusted. It is read from git objects, so a symbolic link
 // cannot point at other files, and nothing of it is executed or installed.
 import { execFileSync } from 'node:child_process';
+import { parseExceptions } from './drift.mjs';
 import { parsePnpmLock } from './pnpm-lock.mjs';
 
 const REGISTRY = 'https://registry.npmjs.org';
@@ -268,7 +269,7 @@ export function checkRepository(directory, allowed = []) {
 }
 
 /** Formats results as workflow commands; untrusted text cannot start a new one. */
-export function formatResults(results) {
+export function formatResults(results, level = 'error') {
   const escape = (text) => text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
   const property = (text) => escape(text).replaceAll(':', '%3A').replaceAll(',', '%2C');
   if (results.length === 0) return ['No lockfiles found.'];
@@ -276,7 +277,7 @@ export function formatResults(results) {
     if (problems.length === 0) return [`Checked ${JSON.stringify(path)}`];
     const shown = problems.slice(0, MAX_ANNOTATIONS);
     if (problems.length > shown.length) shown.push(`${problems.length - shown.length} more problems`);
-    return shown.map((problem) => `::error file=${property(path)}::${escape(problem.slice(0, 500))}`);
+    return shown.map((problem) => `::${level} file=${property(path)}::${escape(problem.slice(0, 500))}`);
   });
   // The runner also accepts `##[command]` in the middle of a line.
   return lines.map((line) => line.replaceAll('##[', '# #['));
@@ -285,8 +286,9 @@ export function formatResults(results) {
 if (import.meta.main) {
   try {
     const results = checkRepository(process.argv[2], parseSources(process.env.LOCKFILE_SOURCES));
-    for (const line of formatResults(results)) console.log(line);
-    if (results.some(({ problems }) => problems.length > 0)) process.exitCode = 1;
+    const reason = parseExceptions(process.env.EXCEPTIONS ?? '', ['lockfiles']).exceptions.get('lockfiles');
+    for (const line of formatResults(results, reason ? 'warning' : 'error')) console.log(line);
+    if (!reason && results.some(({ problems }) => problems.length > 0)) process.exitCode = 1;
   } catch (error) {
     console.error(`::error::${error.message.replace(/\s+/g, ' ')}`);
     process.exitCode = 1;

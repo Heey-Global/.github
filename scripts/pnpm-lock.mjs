@@ -2,6 +2,7 @@
 // full YAML parser is not available. Everything outside the subset is an error:
 // a lenient reader could see another package source than pnpm does.
 
+const STARTS_MAPPING = /^(?:'(?:[^']|'')*'|[^'"{[][^:]*):( |$)/;
 const PLAIN = /^[^\s'"#&*!|>{}[\]%@`,?-][^\t]*$|^-[^\s][^\t]*$/;
 
 /** Reads one quoted or plain scalar at the start of `text`; `stop` ends a plain one. */
@@ -92,7 +93,7 @@ export function parsePnpmLock(text) {
         // A list may have its parent's indentation; the parent's next key ends it.
         if (!content.startsWith('- ')) return value;
         const item = content.slice(2);
-        if (/^(?:'(?:[^']|'')*'|[^'"{[][^:]*):( |$)/.test(item)) {
+        if (STARTS_MAPPING.test(item)) {
           // `- key: value` starts a mapping that is indented by two more spaces.
           lines[index] = `${' '.repeat(indent + 2)}${item}`;
           value.push(readBlock(indent + 2));
@@ -110,6 +111,13 @@ export function parsePnpmLock(text) {
           throw new Error('unsupported mapping');
         }
         index += 1;
+        if (STARTS_MAPPING.test(key.rest.slice(2))) {
+          // `: key: value` starts a mapping, like `- key: value` in a list.
+          if (!key.rest.startsWith(': ')) throw new Error('unsupported mapping');
+          lines[index] = `${' '.repeat(indent + 2)}${key.rest.slice(2)}`;
+          setKey(value, key.value, readBlock(indent + 2));
+          continue;
+        }
       } else {
         key = readScalar(content, /:( |$)/);
       }

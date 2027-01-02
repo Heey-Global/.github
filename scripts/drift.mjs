@@ -280,7 +280,10 @@ export function parseExceptions(text, known) {
 }
 
 export async function runChecks(checks, exceptionText = '') {
-  const { exceptions, problems } = parseExceptions(exceptionText, Object.keys(checks));
+  const { exceptions, problems } = parseExceptions(exceptionText, [
+    ...Object.keys(checks),
+    'lockfiles', // Used by lockfiles.mjs on pull requests.
+  ]);
   const results = await Promise.all(
     Object.entries(checks).map(async ([check, execute]) => {
       try {
