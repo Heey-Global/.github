@@ -124,11 +124,13 @@ function checkNpm(text, allowed) {
     declaredAliases(tree.map(([, , entry]) => entry), ['requires']),
   );
   // Otherwise an entry could rename any package to a foreign one. Aliases from
-  // `overrides` are not in the lockfile and need an entry in lockfile-sources.
+  // `overrides`, and direct ones in version 1, are not in the lockfile and need
+  // an entry in lockfile-sources. An edit that also adds a matching request to
+  // another entry is not detected.
   const aliasProblem = (name, target, source) =>
     target === undefined || target === name || aliases.has(`${name} npm:${target}`) || isAllowed(source, allowed)
       ? undefined
-      : `no package in the lockfile asks for ${target} under this name`;
+      : `no package in the lockfile asks for ${target} under this name; if package.json does, add ${REGISTRY}/${target}/ to lockfile-sources`;
   for (const [path, entry] of Object.entries(packages)) {
     if (path === '') continue;
     const name = nameFromPath(path);
@@ -160,18 +162,21 @@ function checkNpm(text, allowed) {
   return problems;
 }
 
+// Version 6 starts registry packages with a slash and appends peers in parentheses.
+const PNPM_KEY = /^\/?(@[^@/(]+\/[^@/(]+|[^@/(]+)@([^(]+)/;
+
 function pnpmEntryProblem(key, entry, allowed) {
   const resolution = entry instanceof Map ? entry.get('resolution') : undefined;
   if (!(resolution instanceof Map)) return 'no resolution';
   const [type, tarball, integrity] = ['type', 'tarball', 'integrity'].map((field) => resolution.get(field));
-  // Version 6 starts registry packages with a slash and appends peers in parentheses.
-  const [, name, version] = /^\/?(@[^@/]+\/[^@/]+|[^@/]+)@([^(]+)/.exec(key) ?? [];
+  const [, name, version] = PNPM_KEY.exec(key) ?? [];
   for (const [field, expected] of [['name', name], ['version', version]]) {
     if (VERSION.test(version ?? '') && ![undefined, expected].includes(entry.get(field))) return `different ${field} ${entry.get(field)}`;
   }
   if (type === 'directory') return undefined;
   if (type === 'git') {
-    return sourceProblem({ source: `git+${resolution.get('repo')}#${resolution.get('commit')}` }, allowed);
+    const repo = String(resolution.get('repo')).replace(/^([^/@]+@[^/:]+):(?!\/)/, 'ssh://$1/').replace(/^(?!git\+)/, 'git+');
+    return sourceProblem({ source: `${repo}#${resolution.get('commit')}` }, allowed);
   }
   if (type !== undefined) return `unknown source type ${type}`;
   if (tarball !== undefined) {
@@ -179,6 +184,30 @@ function pnpmEntryProblem(key, entry, allowed) {
   }
   if (!VERSION.test(version ?? '')) return 'unknown source';
   return hasChecksum(integrity) ? undefined : 'no sha512 checksum';
+}
+
+/**
+ * Direct dependencies that install another package than their name says, without
+ * an alias in the specifier. Aliases between packages cannot be checked: pnpm
+ * records only their result.
+ */
+function pnpmAliasProblems(document) {
+  const at = (map, ...keys) => keys.reduce((value, key) => (value instanceof Map ? value.get(key) : undefined), map);
+  const entries = (map) => (map instanceof Map ? [...map] : []);
+  const projects = [['.', document], ...entries(document.get('importers'))];
+  return projects.flatMap(([project, importer]) =>
+    ['dependencies', 'devDependencies', 'optionalDependencies', 'configDependencies', 'packageManagerDependencies'].flatMap((field) =>
+      entries(at(importer, field)).flatMap(([name, dependency]) => {
+        const [, target, version] = PNPM_KEY.exec(at(dependency, 'version') ?? dependency) ?? [];
+        if (target === undefined || target === name || !VERSION.test(version)) return [];
+        let specifier = at(dependency, 'specifier') ?? '';
+        const catalog = /^catalog:(.*)$/.exec(specifier);
+        if (catalog) specifier = at(document, 'catalogs', catalog[1] || 'default', name, 'specifier') ?? '';
+        const isDeclared = `${specifier}@`.startsWith(`npm:${target}@`);
+        return isDeclared ? [] : [`${project} > ${name}: installs ${target}, but asks for ${specifier || 'no alias'}`];
+      }),
+    ),
+  );
 }
 
 function checkPnpm(text, allowed) {
@@ -199,7 +228,7 @@ function checkPnpm(text, allowed) {
         problems.push(`${key}: unexpected source in snapshots`);
       }
     }
-    return problems;
+    return [...problems, ...pnpmAliasProblems(document)];
   });
 }
 

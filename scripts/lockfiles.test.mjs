@@ -129,6 +129,39 @@ test('checks every document of a pnpm lockfile', () => {
   assert.deepEqual(checkLockfile('pnpm-lock.yaml', `---\n${clean}\n---\n${clean}`), []);
 });
 
+test('a direct pnpm dependency cannot install another package unnoticed', () => {
+  const check = (specifier, version, extra = '') =>
+    checkLockfile(
+      'pnpm-lock.yaml',
+      `lockfileVersion: '9.0'\n${extra}\nimporters:\n\n  apps/web:\n    dependencies:\n      foo:\n        specifier: ${specifier}\n        version: ${version}\n`,
+    );
+  assert.match(check('^1.0.0', 'evil@1.0.0')[0], /^apps\/web > foo: installs evil/);
+  assert.match(check('npm:evil-not@1', "'@evil/x@1.0.0(a@1.0.0)'")[0], /installs @evil\/x/);
+  assert.match(check("'catalog:'", 'evil@1.0.0')[0], /installs evil/);
+  const catalog = "\ncatalogs:\n  default:\n    foo:\n      specifier: npm:bar@^1.0.0\n      version: 1.0.0\n";
+  assert.deepEqual(check("'catalog:'", 'bar@1.0.0', catalog), []);
+  for (const [specifier, version] of [
+    ['^1.0.0', '1.0.0(bar@2.0.0)'], ['^1.0.0', '1.0.0(bar@2.0.0(baz@3.0.0))'], ['npm:bar@^1.0.0', 'bar@1.0.0'], ['npm:@s/bar', "'@s/bar@1.0.0'"], ['workspace:*', 'link:../foo'],
+  ]) {
+    assert.deepEqual(check(specifier, version), [], specifier);
+  }
+});
+
+test('pnpm Git repositories can be allowed in every notation', () => {
+  const allowed = parseSources('git+ssh://git@github.com/org/');
+  for (const repo of ['git@github.com:org/foo.git', 'ssh://git@github.com/org/foo.git', 'git+ssh://git@github.com/org/foo.git']) {
+    const text = pnpm('foo@1.0.0', `{commit: ${'a'.repeat(40)}, repo: ${repo}, type: git}`);
+    assert.deepEqual(checkLockfile('pnpm-lock.yaml', text, allowed), [], repo);
+    assert.match(checkLockfile('pnpm-lock.yaml', text.replace('org/', 'evil/'), allowed)[0], /foreign source/);
+  }
+});
+
+test('reads keys that pnpm splits over two lines', () => {
+  const [lock] = parsePnpmLock('a:\n  ? b(c@1.0.0)\n  :\n    d: e\n  ? f\n  : {}\n');
+  assert.equal(lock.get('a').get('b(c@1.0.0)').get('d'), 'e');
+  assert.equal(lock.get('a').get('f').size, 0);
+});
+
 test('pnpm sources cannot hide outside the packages section', () => {
   const clean = pnpm('foo@1.0.0', `{integrity: ${integrity}}`);
   const check = (text) => checkLockfile('pnpm-lock.yaml', text).join();
@@ -161,7 +194,7 @@ test('reads the structures pnpm writes', () => {
 
 test('rejects YAML that pnpm would read differently or does not write', () => {
   const lines = [
-    'a: &x 1', 'a: *x', 'a: !!str b', '<<: {a: b}', '? a', 'a: b # comment', '# comment', 'a: b\n  c', 'a: 1\na: 2', "a: 'x", 'a: {b: c',
+    'a: &x 1', 'a: *x', 'a: !!str b', '<<: {a: b}', '? a', '? a\nb: c', '? {a: b}\n: c', '? a\n  : b', 'a: b # comment', '# comment', 'a: b\n  c', 'a: 1\na: 2', "a: 'x", 'a: {b: c',
     'a: {b: 1, b: 2}', 'a: {b}', 'a: {b, c: d}', 'a: {b[, c: d}', '--- a: b', '... a: b', 'a: "\\x41"', 'a:\n  b: 1\n c: 2', '\ta: b', 'a: >2\n  b', '%YAML 1.2', '{"a": 1}', 'a: b: c', '- a', 'a:\n  - b\n  c: d',
   ];
   for (const text of lines) assert.throws(() => parsePnpmLock(text), /^Error: line \d+/, text);

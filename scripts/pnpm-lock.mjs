@@ -102,7 +102,17 @@ export function parsePnpmLock(text) {
         }
         continue;
       }
-      const key = readScalar(content, /:( |$)/);
+      let key;
+      if (content.startsWith('? ')) {
+        // Keys above 1024 characters, such as long peer lists, take two lines.
+        key = { value: readInline(content.slice(2)), rest: lines[index + 1]?.slice(indent) ?? '' };
+        if (typeof key.value !== 'string' || indentation(lines[index + 1] ?? '') !== indent) {
+          throw new Error('unsupported mapping');
+        }
+        index += 1;
+      } else {
+        key = readScalar(content, /:( |$)/);
+      }
       if (!/^:( \S|$)/.test(key.rest)) throw new Error('unsupported mapping');
       const rest = key.rest.slice(2);
       index += 1;
